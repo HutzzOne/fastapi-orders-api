@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import func, update
 
 from dependencies import (
     get_db,
@@ -8,7 +9,7 @@ from dependencies import (
 )
 
 from schemas import OrderItemCreate
-from models import Order, OrderItem, User
+from models import Order, OrderItem, Product, User
 
 order_route = APIRouter(
     prefix="/orders",
@@ -22,6 +23,53 @@ def recalcular_pedido(session, order):
     itens = session.query(OrderItem).filter(OrderItem.order_id == order.id).all()
     order.quantity = sum(i.quantity for i in itens)
     order.price = round(sum(i.price * i.quantity for i in itens), 2)
+
+
+def mudar_status_se_pendente(session, order_id, novo_status):
+    # UPDATE condicional: entre requisições simultâneas, só uma consegue tirar o pedido de "pending"
+    result = session.execute(
+        update(Order)
+        .where(Order.id == order_id, Order.status == "pending")
+        .values(status=novo_status)
+    )
+    if result.rowcount == 0:
+        session.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="Order is no longer pending"
+        )
+
+
+def travar_pedido_pendente(session, order):
+    # trava a linha do pedido (e confere o status) antes de alterar itens,
+    # para não concorrer com uma finalização em andamento; depois relê o pedido
+    # já com o lock, para recalcular os totais a partir do estado atual
+    mudar_status_se_pendente(session, order.id, "pending")
+    session.refresh(order)
+
+
+def baixar_estoque(session, order_id):
+    quantidades = (
+        session.query(OrderItem.product_id, func.sum(OrderItem.quantity))
+        .filter(OrderItem.order_id == order_id, OrderItem.product_id.isnot(None))
+        .group_by(OrderItem.product_id)
+        .order_by(OrderItem.product_id)
+        .all()
+    )
+
+    for product_id, quantidade in quantidades:
+        # baixa atômica: o banco só decrementa se ainda houver estoque suficiente
+        result = session.execute(
+            update(Product)
+            .where(Product.id == product_id, Product.stock >= quantidade)
+            .values(stock=Product.stock - quantidade)
+        )
+        if result.rowcount == 0:
+            session.rollback()
+            raise HTTPException(
+                status_code=409,
+                detail=f"Insufficient stock for product {product_id}"
+            )
 
 
 def verificar_pedido_aberto(order):
@@ -91,7 +139,7 @@ async def cancel_order(
 
     verificar_pedido_aberto(order)
 
-    order.status = "cancelled"
+    mudar_status_se_pendente(session, order_id, "cancelled")
 
     session.commit()
     session.refresh(order)
@@ -103,7 +151,7 @@ async def cancel_order(
 
 
 @order_route.post("/order/add_item/{order_id}")
-async def add_item_to_order(
+def add_item_to_order(
     order_id: int,
     item: OrderItemCreate,
     session=Depends(get_db),
@@ -127,14 +175,32 @@ async def add_item_to_order(
 
     verificar_pedido_aberto(order)
 
+    product = session.query(Product).filter(
+        Product.id == item.product_id
+    ).first()
+
+    if not product:
+        raise HTTPException(
+            status_code=404,
+            detail="Product not found"
+        )
+
+    if product.stock < item.quantity:
+        raise HTTPException(
+            status_code=409,
+            detail="Insufficient stock"
+        )
+
     order_item = OrderItem(
         order_id=order_id,
         user_id=user.id,
-        product=item.product,
+        product_id=product.id,
+        product=product.name,
         quantity=item.quantity,
-        price=item.price
+        price=product.price
     )
 
+    travar_pedido_pendente(session, order)
     session.add(order_item)
     recalcular_pedido(session, order)
 
@@ -151,7 +217,7 @@ async def add_item_to_order(
 
 
 @order_route.post("/order/remove_item/{order_id}/{item_id}")
-async def remove_item_from_order(
+def remove_item_from_order(
     order_id: int,
     item_id: int,
     session=Depends(get_db),
@@ -186,6 +252,7 @@ async def remove_item_from_order(
             detail="Order item not found"
         )
 
+    travar_pedido_pendente(session, order)
     session.delete(order_item)
     recalcular_pedido(session, order)
 
@@ -201,8 +268,10 @@ async def remove_item_from_order(
     }
 
 
+# rota síncrona: o FastAPI roda em threadpool, então requisições simultâneas
+# realmente concorrem no banco (e não bloqueiam o event loop)
 @order_route.post("/order/finish/{order_id}")
-async def finish_order(
+def finish_order(
     order_id: int,
     session=Depends(get_db),
     user: User = Depends(get_current_user)
@@ -225,7 +294,8 @@ async def finish_order(
 
     verificar_pedido_aberto(order)
 
-    order.status = "completed"
+    mudar_status_se_pendente(session, order_id, "completed")
+    baixar_estoque(session, order_id)
 
     session.commit()
     session.refresh(order)

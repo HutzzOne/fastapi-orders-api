@@ -1,4 +1,4 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import Optional
 
 
@@ -26,10 +26,25 @@ class RefreshTokenRequest(BaseModel):
         from_attributes = True
 
 
+class ProductCreate(BaseModel):
+    name: str
+    price: float = Field(gt=0, allow_inf_nan=False)
+    stock: int = Field(ge=0)
+
+    class Config:
+        from_attributes = True
+
+
+class ProductStockUpdate(BaseModel):
+    stock: int = Field(ge=0)
+
+    class Config:
+        from_attributes = True
+
+
 class OrderItemCreate(BaseModel):
-    product: str
-    quantity: int
-    price: float
+    product_id: int
+    quantity: int = Field(gt=0)
 
     class Config:
         from_attributes = True

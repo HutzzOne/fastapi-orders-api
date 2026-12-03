@@ -1,9 +1,17 @@
-from sqlalchemy import Column, Integer, String, Boolean, Float, ForeignKey
+import os
+
+from sqlalchemy import Column, Integer, String, Boolean, Float, ForeignKey, CheckConstraint
 from sqlalchemy import create_engine
 from sqlalchemy.orm import declarative_base
 
+DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./banco.db")
+
 # conexão com o banco de dados
-db = create_engine("sqlite:///./banco.db")
+# no SQLite, "timeout" faz a escrita concorrente esperar o lock em vez de falhar com "database is locked"
+db = create_engine(
+    DATABASE_URL,
+    connect_args={"check_same_thread": False, "timeout": 30} if DATABASE_URL.startswith("sqlite") else {},
+)
 
 # base para criar as tabelas
 base = declarative_base()
@@ -45,18 +53,34 @@ class Order(base):
         return self.quantity * self.price
         
 
+class Product(base):
+    __tablename__ = "products"
+    __table_args__ = (CheckConstraint("stock >= 0", name="ck_products_stock_non_negative"),)
+    id = Column(Integer, primary_key=True, autoincrement=True, index=True, nullable=False)
+    name = Column(String, unique=True, index=True, nullable=False)
+    price = Column(Float, nullable=False)
+    stock = Column(Integer, nullable=False, default=0)
+
+    def __init__(self, name, price, stock=0):
+        self.name = name
+        self.price = price
+        self.stock = stock
+
+
 class OrderItem(base):
     __tablename__ = "order_items"
     id = Column(Integer, primary_key=True, autoincrement=True, index=True, nullable=False)
     order_id = Column(Integer, ForeignKey("orders.id"), nullable=False)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    product_id = Column(Integer, ForeignKey("products.id"), nullable=True)
     product = Column(String, nullable=False)
     quantity = Column(Integer, nullable=False)
     price = Column(Float, nullable=False)
     
-    def __init__(self, order_id, user_id, product, quantity, price):
+    def __init__(self, order_id, user_id, product, quantity, price, product_id=None):
         self.order_id = order_id
         self.user_id = user_id
+        self.product_id = product_id
         self.product = product
         self.quantity = quantity
         self.price = price

@@ -28,9 +28,11 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
     
 from order_routes import order_route
 from auth_routes import auth_route
+from product_routes import product_route
 
 app.include_router(order_route)
 app.include_router(auth_route)
+app.include_router(product_route)
 
 @app.get("/")
 def read_root():
