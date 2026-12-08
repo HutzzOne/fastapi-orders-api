@@ -1,28 +1,32 @@
 # FastAPI Orders API
 
-API REST de pedidos com autenticação JWT, construída com **FastAPI**, **SQLAlchemy** e **Alembic**.
+![CI](https://github.com/SEU_USUARIO/SEU_REPO/actions/workflows/ci.yml/badge.svg)
 
-Usuários se cadastram, fazem login e gerenciam os próprios pedidos: criam, adicionam e removem itens, finalizam ou cancelam. Administradores podem ver todos os pedidos.
+API REST de pedidos construída com **FastAPI**, **SQLAlchemy** e **Alembic**. Usuários se cadastram, autenticam com JWT e gerenciam os próprios pedidos (criar, adicionar/remover itens, finalizar/cancelar). Administradores podem cadastrar produtos e consultar todos os pedidos.
 
-## Tecnologias
+> **Destaque técnico:** o controle de estoque é feito de forma segura contra concorrência. Ao finalizar um pedido, a API usa `UPDATE` condicional para garantir que o pedido só saia de `pending` uma vez e faz a baixa de estoque com `UPDATE ... WHERE stock >= quantidade` (decremento atômico no banco) dentro de uma única transação, com `CHECK (stock >= 0)` na tabela. O comportamento é coberto por testes que disparam requisições simultâneas: [tests/test_estoque_concorrencia.py](tests/test_estoque_concorrencia.py).
 
-- Python 3.10+
-- FastAPI e Uvicorn
-- SQLAlchemy 2 (ORM) e SQLite
+## Stack
+
+- Python 3.12+ (compatível com 3.10+)
+- FastAPI + Uvicorn
+- SQLAlchemy 2 (ORM) + SQLite
 - Alembic (migrations)
-- JWT (access e refresh token) e bcrypt para senhas
+- JWT (access + refresh token) com PyJWT
+- bcrypt para hash de senha
+- pytest + httpx (testes, incluindo concorrência)
 
 ## Funcionalidades
 
-- Cadastro e login (JSON e formulário OAuth2, que é o botão **Authorize** do Swagger)
-- Access token de curta duração e refresh token de 7 dias, que não são aceitos no lugar um do outro
-- Usuário admin definido por variáveis de ambiente
-- Cada usuário só acessa os próprios pedidos (admin acessa todos)
-- O total e a quantidade do pedido são sempre recalculados a partir dos itens
-- Pedidos finalizados ou cancelados não podem mais ser alterados
-- Controle de estoque por produto, com baixa atômica ao finalizar o pedido (sem estoque negativo mesmo com requisições simultâneas)
+- Cadastro e login (JSON e formulário OAuth2 para o botão **Authorize** do Swagger)
+- Access token de curta duração e refresh token de 7 dias, com `type` distinto (refresh não é aceito como access)
+- Usuário admin definido por variáveis de ambiente no cadastro
+- Cada usuário acessa apenas os próprios pedidos (admin acessa todos)
+- Total e quantidade do pedido sempre recalculados a partir dos itens
+- Pedidos finalizados ou cancelados não podem ser alterados
+- Baixa atômica de estoque na finalização (sem estoque negativo mesmo com requisições simultâneas)
 
-## Como rodar
+## Como rodar (local)
 
 ```bash
 git clone <url-do-repositorio>
@@ -35,25 +39,44 @@ python -m venv venv
 pip install -r requirements.txt
 
 cp .env.example .env      # Windows: copy .env.example .env
-# edite o .env e defina SECRET_KEY, ADMIN_EMAIL e ADMIN_PASSWORD
+# edite o .env e defina SECRET_KEY (chave longa/aleatória)
 
 alembic upgrade head
 uvicorn main:app --reload
 ```
 
-A documentação interativa fica em http://127.0.0.1:8000/docs.
+A API sobe em `http://127.0.0.1:8000` e a documentação interativa fica em `http://127.0.0.1:8000/docs`.
 
-Para criar o admin, cadastre-se em `/auth/register` com o `ADMIN_EMAIL` e o `ADMIN_PASSWORD` definidos no `.env`.
+## Como rodar com Docker
+
+```bash
+cp .env.example .env      # configure SECRET_KEY
+docker compose up --build
+```
+
+A API fica disponível em `http://127.0.0.1:8000/docs`. O banco SQLite é persistido no volume `./data`.
 
 ## Variáveis de ambiente
 
-| Variável | Descrição |
-| --- | --- |
-| `SECRET_KEY` | Chave usada para assinar os tokens JWT |
-| `ALGORITHM` | Algoritmo do JWT (ex.: `HS256`) |
-| `ACCESS_TOKEN_EXPIRE_MINUTES` | Validade do access token, em minutos |
-| `ADMIN_EMAIL` / `ADMIN_PASSWORD` | Credenciais que tornam o usuário admin no cadastro |
-| `DATABASE_URL` | Opcional. URL do banco usada pela API e pelo Alembic (padrão `sqlite:///./banco.db`) |
+| Variável | Obrigatória | Descrição |
+| --- | --- | --- |
+| `SECRET_KEY` | sim | Chave usada para assinar os tokens JWT (use um valor longo e aleatório) |
+| `ALGORITHM` | não | Algoritmo do JWT (padrão: `HS256`) |
+| `ACCESS_TOKEN_EXPIRE_MINUTES` | sim | Validade do access token, em minutos |
+| `ADMIN_EMAIL` / `ADMIN_PASSWORD` | não | Credenciais que tornam o usuário admin no cadastro |
+| `DATABASE_URL` | não | URL do banco (padrão: `sqlite:///./banco.db`) |
+
+## Fluxo rápido (exemplo)
+
+1. **Cadastrar usuário** — `POST /auth/register`
+2. **Login** — `POST /auth/login` (retorna `token` e `refresh_token`)
+3. **Autorizar no Swagger** com o `token` (Bearer)
+4. **Criar produto** (admin) — `POST /products/` com `{"name": "Camiseta", "price": 59.9, "stock": 10}`
+5. **Criar pedido** — `POST /orders/order`
+6. **Adicionar item** — `POST /orders/order/add_item/{order_id}` com `{"product_id": 1, "quantity": 2}`
+7. **Finalizar pedido** — `POST /orders/order/finish/{order_id}` (baixa o estoque de forma atômica)
+
+Para criar o admin, cadastre-se em `/auth/register` usando o `ADMIN_EMAIL` e o `ADMIN_PASSWORD` definidos no `.env`.
 
 ## Endpoints
 
@@ -66,7 +89,7 @@ Para criar o admin, cadastre-se em `/auth/register` com o `ADMIN_EMAIL` e o `ADM
 | POST | `/auth/login-form` | Login via formulário OAuth2 (usado pelo Swagger) |
 | POST | `/auth/refresh` | Gera um novo access token a partir do refresh token |
 
-### Pedidos (`/orders`), que exigem token
+### Pedidos (`/orders`) — exigem token
 
 | Método | Rota | Descrição |
 | --- | --- | --- |
@@ -81,37 +104,40 @@ Para criar o admin, cadastre-se em `/auth/register` com o `ADMIN_EMAIL` e o `ADM
 
 O corpo de `add_item` é `{"product_id": 1, "quantity": 2}`; nome e preço vêm do produto cadastrado.
 
-### Produtos (`/products`), que exigem token
+### Produtos (`/products`) — exigem token
 
 | Método | Rota | Descrição |
 | --- | --- | --- |
-| POST | `/products/` | Cadastra um produto com preço e estoque (somente admin) |
+| POST | `/products/` | Cadastra um produto (somente admin) |
 | GET | `/products/` | Lista os produtos |
 | GET | `/products/{product_id}` | Detalhes de um produto |
-| PATCH | `/products/{product_id}/stock` | Define o estoque de um produto (somente admin) |
+| PATCH | `/products/{product_id}/stock` | Define o estoque (somente admin) |
 
-## Estoque e concorrência
+## Decisões técnicas
 
-O estoque só é baixado em `/orders/order/finish/{order_id}`, numa única transação:
-
-1. `UPDATE orders SET status = 'completed' WHERE id = :id AND status = 'pending'`: se outra requisição já finalizou ou cancelou o pedido, nenhuma linha é afetada e a API responde `409`.
-2. Para cada produto do pedido, `UPDATE products SET stock = stock - :qtd WHERE id = :id AND stock >= :qtd`: o próprio banco checa e decrementa numa operação atômica. Se alguma linha não for afetada, a transação inteira sofre rollback e a API responde `409 Insufficient stock`.
-
-Assim, se 20 pessoas tentarem comprar o último item ao mesmo tempo, exatamente 1 pedido é aprovado e o estoque nunca fica negativo (há também um `CHECK (stock >= 0)` na tabela). Esse padrão funciona em SQLite e PostgreSQL; no SQLite, as escritas concorrentes esperam o lock do banco (`timeout=30`).
+- **Concorrência de estoque:** a finalização marca o pedido como `completed` com `UPDATE ... WHERE status = 'pending'` (só uma requisição vence). Em seguida, para cada produto, executa `UPDATE products SET stock = stock - :qtd WHERE id = :id AND stock >= :qtd`. Como a checagem e o decremento acontecem na mesma instrução atômica do banco, não há janela de race condition; se o estoque for insuficiente a transação inteira faz rollback e a API retorna `409`. A tabela também tem `CHECK (stock >= 0)`. Ver testes em [tests/test_estoque_concorrencia.py](tests/test_estoque_concorrencia.py).
+- **Auth com dois tokens:** access token curto e refresh token de 7 dias, ambos JWT assinados com o mesmo segredo mas com claim `type` (`access`/`refresh`). O middleware de autenticação rejeita refresh token em rotas protegidas, evitando uso indevido.
+- **Recalculo do pedido no servidor:** quantidade e total são recalculados a partir dos itens no banco, não confiando em valores enviados pelo cliente.
 
 ## Testes
 
 ```bash
 pip install -r requirements-dev.txt
-pytest
+pytest -q
+ruff check .
 ```
 
-Os testes em `tests/test_estoque_concorrencia.py` disparam 20 requisições simultâneas de finalização com `httpx` e `asyncio.gather` e verificam que o estoque nunca fica negativo.
+Os testes cobrem:
+- concorrência de estoque (20 finalizações simultâneas, finalização repetida do mesmo pedido, alteração de itens durante finalização);
+- autenticação (cadastro, login, refresh, rejeição de refresh como access);
+- autorização (acesso a pedido de outro usuário, rotas admin);
+- fluxo feliz de pedido (criar produto → pedido → item → finalizar → estoque baixado).
 
 ## Estrutura
 
 ```
-main.py           # app FastAPI, configuração e hash de senha
+main.py           # app FastAPI e registro das rotas
+config.py         # configuração (env), JWT e hash de senha
 auth_routes.py    # cadastro, login e refresh
 order_routes.py   # rotas de pedidos
 product_routes.py # rotas de produtos e estoque
@@ -119,5 +145,5 @@ dependencies.py   # sessão do banco, validação do token e usuário atual
 models.py         # modelos SQLAlchemy
 schemas.py        # schemas Pydantic
 alembic/          # migrations
-tests/            # testes de concorrência do estoque
+tests/            # testes (concorrência, auth, autorização, fluxo)
 ```
