@@ -1,6 +1,24 @@
-.env
-banco.db
+# Python
 __pycache__/
-*.pyc
-venv/
+*.py[cod]
+*.pyo
+*.pyd
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
 .venv/
+venv/
+
+# Env / local DB
+.env
+*.db
+*.sqlite
+*.sqlite3
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db

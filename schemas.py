@@ -1,50 +1,43 @@
-from pydantic import BaseModel, Field
-from typing import Optional
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class UserCreate(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     name: str
     email: str
     password: str
 
-    class Config:
-        from_attributes = True
-
 
 class LoginRequest(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     email: str
     password: str
 
-    class Config:
-        from_attributes = True
-
 
 class RefreshTokenRequest(BaseModel):
-    token: str
+    model_config = ConfigDict(from_attributes=True)
 
-    class Config:
-        from_attributes = True
+    token: str
 
 
 class ProductCreate(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     name: str
     price: float = Field(gt=0, allow_inf_nan=False)
     stock: int = Field(ge=0)
 
-    class Config:
-        from_attributes = True
-
 
 class ProductStockUpdate(BaseModel):
-    stock: int = Field(ge=0)
+    model_config = ConfigDict(from_attributes=True)
 
-    class Config:
-        from_attributes = True
+    stock: int = Field(ge=0)
 
 
 class OrderItemCreate(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     product_id: int
     quantity: int = Field(gt=0)
-
-    class Config:
-        from_attributes = True

@@ -1,35 +1,44 @@
-from models import db
-from sqlalchemy.orm import sessionmaker, Session
-from fastapi import Depends
-from jose import jwt, JWTError
-from main import SECRET_KEY, ALGORITHM, oauth2_scheme
-from fastapi import HTTPException
+import jwt
+from fastapi import Depends, HTTPException
+from sqlalchemy.orm import sessionmaker
+
+from config import ALGORITHM, SECRET_KEY, oauth2_scheme
+from models import User, db
+
 
 def get_db():
     Session = sessionmaker(bind=db)
     session = Session()
     try:
         yield session
+    except Exception:
+        session.rollback()
+        raise
     finally:
         session.close()
+
 
 def verify_token(token: str = Depends(oauth2_scheme)):
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-    except JWTError:
-        raise HTTPException(status_code=401, detail="Invalid token")
+    except jwt.PyJWTError as err:
+        raise HTTPException(status_code=401, detail="Invalid token") from err
 
     if payload.get("type") != "access":
         raise HTTPException(status_code=401, detail="Invalid token type")
     return payload
-    
-from models import db, User
+
 
 def get_current_user(payload: dict = Depends(verify_token), session=Depends(get_db)):
-    user = session.query(User).filter(User.id == int(payload["sub"])).first()
+    try:
+        user_id = int(payload["sub"])
+    except (KeyError, TypeError, ValueError) as err:
+        raise HTTPException(status_code=401, detail="Invalid token") from err
+
+    user = session.query(User).filter(User.id == user_id).first()
     if not user:
         raise HTTPException(status_code=401, detail="User not found")
-    return user         
+    return user
 
 
 def get_current_admin(user: User = Depends(get_current_user)):
