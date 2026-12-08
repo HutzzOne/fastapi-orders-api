@@ -1,6 +1,6 @@
 # FastAPI Orders API
 
-![CI](https://github.com/SEU_USUARIO/SEU_REPO/actions/workflows/ci.yml/badge.svg)
+![CI](https://github.com/HutzzOne/fastapi-orders-api/actions/workflows/ci.yml/badge.svg)
 
 API REST de pedidos construída com **FastAPI**, **SQLAlchemy** e **Alembic**. Usuários se cadastram, autenticam com JWT e gerenciam os próprios pedidos (criar, adicionar/remover itens, finalizar/cancelar). Administradores podem cadastrar produtos e consultar todos os pedidos.
 
@@ -15,6 +15,9 @@ API REST de pedidos construída com **FastAPI**, **SQLAlchemy** e **Alembic**. U
 - JWT (access + refresh token) com PyJWT
 - bcrypt para hash de senha
 - pytest + httpx (testes, incluindo concorrência)
+- Ruff (lint)
+- Docker / Docker Compose
+- GitHub Actions (CI)
 
 ## Funcionalidades
 
@@ -22,9 +25,15 @@ API REST de pedidos construída com **FastAPI**, **SQLAlchemy** e **Alembic**. U
 - Access token de curta duração e refresh token de 7 dias, com `type` distinto (refresh não é aceito como access)
 - Usuário admin definido por variáveis de ambiente no cadastro
 - Cada usuário acessa apenas os próprios pedidos (admin acessa todos)
+- CRUD de produtos com controle de estoque (criação/ajuste restritos a admin)
 - Total e quantidade do pedido sempre recalculados a partir dos itens
 - Pedidos finalizados ou cancelados não podem ser alterados
 - Baixa atômica de estoque na finalização (sem estoque negativo mesmo com requisições simultâneas)
+- Validação de configuração no startup (falha cedo se variáveis obrigatórias estiverem ausentes/inválidas)
+- Endpoint de health check (`GET /health`)
+- Testes automatizados (auth, autorização, fluxo de pedido e concorrência de estoque)
+- Lint com Ruff e pipeline de CI no GitHub Actions
+- Execução local com Docker Compose
 
 ## Como rodar (local)
 
@@ -49,12 +58,20 @@ A API sobe em `http://127.0.0.1:8000` e a documentação interativa fica em `htt
 
 ## Como rodar com Docker
 
+Pré-requisito: Docker Desktop em execução.
+
 ```bash
 cp .env.example .env      # configure SECRET_KEY
 docker compose up --build
 ```
 
 A API fica disponível em `http://127.0.0.1:8000/docs`. O banco SQLite é persistido no volume `./data`.
+
+Para parar:
+
+```bash
+docker compose down
+```
 
 ## Variáveis de ambiente
 
@@ -113,18 +130,25 @@ O corpo de `add_item` é `{"product_id": 1, "quantity": 2}`; nome e preço vêm 
 | GET | `/products/{product_id}` | Detalhes de um produto |
 | PATCH | `/products/{product_id}/stock` | Define o estoque (somente admin) |
 
+### Saúde
+
+| Método | Rota | Descrição |
+| --- | --- | --- |
+| GET | `/` | Status simples da API |
+| GET | `/health` | Health check |
+
 ## Decisões técnicas
 
 - **Concorrência de estoque:** a finalização marca o pedido como `completed` com `UPDATE ... WHERE status = 'pending'` (só uma requisição vence). Em seguida, para cada produto, executa `UPDATE products SET stock = stock - :qtd WHERE id = :id AND stock >= :qtd`. Como a checagem e o decremento acontecem na mesma instrução atômica do banco, não há janela de race condition; se o estoque for insuficiente a transação inteira faz rollback e a API retorna `409`. A tabela também tem `CHECK (stock >= 0)`. Ver testes em [tests/test_estoque_concorrencia.py](tests/test_estoque_concorrencia.py).
 - **Auth com dois tokens:** access token curto e refresh token de 7 dias, ambos JWT assinados com o mesmo segredo mas com claim `type` (`access`/`refresh`). O middleware de autenticação rejeita refresh token em rotas protegidas, evitando uso indevido.
 - **Recalculo do pedido no servidor:** quantidade e total são recalculados a partir dos itens no banco, não confiando em valores enviados pelo cliente.
+- **Configuração validada no startup:** variáveis obrigatórias (`SECRET_KEY`, `ACCESS_TOKEN_EXPIRE_MINUTES`) são validadas ao iniciar a aplicação, evitando falhas confusas em tempo de execução.
 
 ## Testes
 
 ```bash
 pip install -r requirements-dev.txt
 pytest -q
-ruff check .
 ```
 
 Os testes cobrem:
@@ -133,17 +157,33 @@ Os testes cobrem:
 - autorização (acesso a pedido de outro usuário, rotas admin);
 - fluxo feliz de pedido (criar produto → pedido → item → finalizar → estoque baixado).
 
+## CI
+
+O workflow em [`.github/workflows/ci.yml`](.github/workflows/ci.yml) roda em push/PR na `main` e executa:
+
+```bash
+ruff check .
+pytest -q
+```
+
 ## Estrutura
 
 ```
-main.py           # app FastAPI e registro das rotas
-config.py         # configuração (env), JWT e hash de senha
-auth_routes.py    # cadastro, login e refresh
-order_routes.py   # rotas de pedidos
-product_routes.py # rotas de produtos e estoque
-dependencies.py   # sessão do banco, validação do token e usuário atual
-models.py         # modelos SQLAlchemy
-schemas.py        # schemas Pydantic
-alembic/          # migrations
-tests/            # testes (concorrência, auth, autorização, fluxo)
+.
+├── main.py                 # app FastAPI e registro das rotas
+├── config.py               # configuração (env), JWT e hash de senha
+├── auth_routes.py          # cadastro, login e refresh
+├── order_routes.py         # rotas de pedidos
+├── product_routes.py       # rotas de produtos e estoque
+├── dependencies.py         # sessão do banco, validação do token e usuário atual
+├── models.py               # modelos SQLAlchemy
+├── schemas.py              # schemas Pydantic
+├── alembic/                # migrations
+├── tests/                  # testes (concorrência, auth, autorização, fluxo)
+├── Dockerfile              # imagem da API
+├── docker-compose.yml      # sobe a API com volume para o SQLite
+├── .github/workflows/ci.yml# pipeline de lint + testes
+├── ruff.toml               # configuração do linter
+├── requirements.txt
+└── requirements-dev.txt
 ```
