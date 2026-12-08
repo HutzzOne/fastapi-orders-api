@@ -1,7 +1,15 @@
 import os
 
-from sqlalchemy import Column, Integer, String, Boolean, Float, ForeignKey, CheckConstraint
-from sqlalchemy import create_engine
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    Column,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    create_engine,
+)
 from sqlalchemy.orm import declarative_base
 
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./banco.db")

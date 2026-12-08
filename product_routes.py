@@ -1,8 +1,8 @@
 from fastapi import APIRouter, Depends, HTTPException
 
-from dependencies import get_db, verify_token, get_current_admin
-from schemas import ProductCreate, ProductStockUpdate
+from dependencies import get_current_admin, get_db, verify_token
 from models import Product, User
+from schemas import ProductCreate, ProductStockUpdate
 
 product_route = APIRouter(
     prefix="/products",

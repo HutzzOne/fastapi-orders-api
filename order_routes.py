@@ -1,15 +1,9 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import func, update
 
-from dependencies import (
-    get_db,
-    get_current_user,
-    verify_token,
-    get_current_admin
-)
-
-from schemas import OrderItemCreate
+from dependencies import get_current_admin, get_current_user, get_db, verify_token
 from models import Order, OrderItem, Product, User
+from schemas import OrderItemCreate
 
 order_route = APIRouter(
     prefix="/orders",
