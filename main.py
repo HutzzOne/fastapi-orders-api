@@ -14,3 +14,8 @@ app.include_router(product_route)
 @app.get("/")
 def read_root():
     return {"status": "ok"}
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}

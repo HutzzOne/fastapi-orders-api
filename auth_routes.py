@@ -13,7 +13,7 @@ from config import (
     hash_password,
     verify_password,
 )
-from dependencies import get_db
+from dependencies import get_current_user, get_db
 from models import User
 from schemas import LoginRequest, RefreshTokenRequest, UserCreate
 
@@ -107,3 +107,13 @@ async def refresh_token(body: RefreshTokenRequest):
 
     new_token = generate_token(int(payload["sub"]))
     return {"message": "Token refreshed", "token": new_token}
+
+
+@auth_route.get("/me")
+async def me(user: User = Depends(get_current_user)):
+    return {
+        "id": user.id,
+        "name": user.name,
+        "email": user.email,
+        "admin": user.admin,
+    }

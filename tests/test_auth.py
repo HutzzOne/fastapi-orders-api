@@ -59,3 +59,20 @@ def test_refresh_token_is_not_accepted_as_access_token(client):
     r = client.get("/products/", headers={"Authorization": f"Bearer {login['refresh_token']}"})
     assert r.status_code == 401
     assert r.json()["detail"] == "Invalid token type"
+
+
+def test_me_returns_authenticated_user(client):
+    client.post("/auth/register", json={"name": "Ana", "email": "ana@example.com", "password": "secret"})
+    login = client.post("/auth/login", json={"email": "ana@example.com", "password": "secret"}).json()
+    r = client.get("/auth/me", headers={"Authorization": f"Bearer {login['token']}"})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["name"] == "Ana"
+    assert body["email"] == "ana@example.com"
+    assert body["admin"] is False
+    assert "password" not in body
+
+
+def test_me_requires_authentication(client):
+    r = client.get("/auth/me")
+    assert r.status_code == 401
