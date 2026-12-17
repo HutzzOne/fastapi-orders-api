@@ -3,7 +3,7 @@ from sqlalchemy import func, update
 
 from dependencies import get_current_admin, get_current_user, get_db, verify_token
 from models import Order, OrderItem, Product, User
-from schemas import OrderItemCreate
+from schemas import CreateOrderResponse, OrderItemCreate
 
 order_route = APIRouter(
     prefix="/orders",
@@ -86,8 +86,7 @@ async def get_orders(
         "orders": orders
     }
 
-
-@order_route.post("/order")
+@order_route.post("/order", response_model=CreateOrderResponse)
 async def create_order(
     session=Depends(get_db),
     user: User = Depends(get_current_user)

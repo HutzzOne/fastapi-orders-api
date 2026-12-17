@@ -41,3 +41,28 @@ class OrderItemCreate(BaseModel):
 
     product_id: int
     quantity: int = Field(gt=0)
+
+
+class RegisterResponse(BaseModel):
+    message: str
+
+
+class TokenResponse(BaseModel):
+    message: str
+    token: str
+    refresh_token: str
+
+
+class OrderOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    user_id: int
+    quantity: int
+    price: float
+    status: str
+
+
+class CreateOrderResponse(BaseModel):
+    message: str
+    order: OrderOut

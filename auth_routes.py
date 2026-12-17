@@ -15,7 +15,13 @@ from config import (
 )
 from dependencies import get_current_user, get_db
 from models import User
-from schemas import LoginRequest, RefreshTokenRequest, UserCreate
+from schemas import (
+    LoginRequest,
+    RefreshTokenRequest,
+    RegisterResponse,
+    TokenResponse,
+    UserCreate,
+)
 
 auth_route = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -47,8 +53,7 @@ async def get_auth():
     """Rota de verificação do módulo de autenticação."""
     return {"message": "Auth"}
 
-
-@auth_route.post("/register")
+@auth_route.post("/register", response_model=RegisterResponse)
 async def register(user: UserCreate, session=Depends(get_db)):
     existing_user = session.query(User).filter(User.email == user.email).first()
     if existing_user:
@@ -74,7 +79,7 @@ async def register(user: UserCreate, session=Depends(get_db)):
     return {"message": "User created"}
 
 
-@auth_route.post("/login")
+@auth_route.post("/login", response_model=TokenResponse)
 async def login(login: LoginRequest, session=Depends(get_db)):
     authenticated_user = authenticate_user(login.email, login.password, session)
     if not authenticated_user:
