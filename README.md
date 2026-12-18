@@ -22,6 +22,7 @@ API REST de pedidos construída com **FastAPI**, **SQLAlchemy** e **Alembic**. U
 ## Funcionalidades
 
 - Cadastro e login (JSON e formulário OAuth2 para o botão **Authorize** do Swagger)
+- Validação de entrada no cadastro e login: e-mail válido, nome obrigatório (até 100 caracteres após remover espaços) e senha de 8 a 72 bytes (limite do bcrypt)
 - Access token de curta duração e refresh token de 7 dias, com `type` distinto (refresh não é aceito como access)
 - Endpoint de perfil do usuário autenticado (`GET /auth/me`)
 - Usuário admin definido por variáveis de ambiente no cadastro

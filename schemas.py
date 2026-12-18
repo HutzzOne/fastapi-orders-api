@@ -1,19 +1,54 @@
-from pydantic import BaseModel, ConfigDict, Field
+from typing import Annotated
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    EmailStr,
+    Field,
+    StringConstraints,
+    field_validator,
+)
+
+# bcrypt só considera os primeiros 72 bytes da senha
+BCRYPT_MAX_PASSWORD_BYTES = 72
+
+Name = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=100),
+]
+
+
+def _ensure_password_within_bcrypt_limit(value: str) -> str:
+    if len(value.encode("utf-8")) > BCRYPT_MAX_PASSWORD_BYTES:
+        raise ValueError(
+            f"Password must be at most {BCRYPT_MAX_PASSWORD_BYTES} bytes when UTF-8 encoded"
+        )
+    return value
 
 
 class UserCreate(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
-    name: str
-    email: str
-    password: str
+    name: Name
+    email: EmailStr
+    password: str = Field(min_length=8, max_length=BCRYPT_MAX_PASSWORD_BYTES)
+
+    @field_validator("password")
+    @classmethod
+    def password_within_bcrypt_limit(cls, value: str) -> str:
+        return _ensure_password_within_bcrypt_limit(value)
 
 
 class LoginRequest(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
-    email: str
-    password: str
+    email: EmailStr
+    password: str = Field(min_length=1, max_length=BCRYPT_MAX_PASSWORD_BYTES)
+
+    @field_validator("password")
+    @classmethod
+    def password_within_bcrypt_limit(cls, value: str) -> str:
+        return _ensure_password_within_bcrypt_limit(value)
 
 
 class RefreshTokenRequest(BaseModel):

@@ -41,7 +41,7 @@ def client():
         yield c
 
 
-def make_user(session, *, name="user", email="user@example.com", password="pass123", admin=False):
+def make_user(session, *, name="user", email="user@example.com", password="pass1234", admin=False):
     user = User(name=name, email=email, password=hash_password(password), admin=admin)
     session.add(user)
     session.commit()
