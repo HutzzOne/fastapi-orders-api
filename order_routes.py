@@ -75,7 +75,7 @@ def verificar_pedido_aberto(order):
 
 
 @order_route.get("/all")
-async def get_orders(
+def get_orders(
     session=Depends(get_db),
     admin: User = Depends(get_current_admin)
 ):
@@ -87,7 +87,7 @@ async def get_orders(
     }
 
 @order_route.post("/order", response_model=CreateOrderResponse)
-async def create_order(
+def create_order(
     session=Depends(get_db),
     user: User = Depends(get_current_user)
 ):
@@ -109,7 +109,7 @@ async def create_order(
 
 
 @order_route.post("/order/cancel/{order_id}")
-async def cancel_order(
+def cancel_order(
     order_id: int,
     session=Depends(get_db),
     user: User = Depends(get_current_user)
@@ -300,7 +300,7 @@ def finish_order(
 
 
 @order_route.get("/order/{order_id}")
-async def get_order(
+def get_order(
     order_id: int,
     session=Depends(get_db),
     user: User = Depends(get_current_user)
@@ -330,7 +330,7 @@ async def get_order(
 
 
 @order_route.get("/order_user/{user_id}")
-async def get_orders_by_user(
+def get_orders_by_user(
     user_id: int,
     session=Depends(get_db),
     user: User = Depends(get_current_user)
