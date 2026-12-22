@@ -12,7 +12,7 @@ product_route = APIRouter(
 
 
 @product_route.post("/")
-async def create_product(
+def create_product(
     product: ProductCreate,
     session=Depends(get_db),
     admin: User = Depends(get_current_admin)
@@ -32,14 +32,14 @@ async def create_product(
 
 
 @product_route.get("/")
-async def list_products(session=Depends(get_db)):
+def list_products(session=Depends(get_db)):
     return {
         "products": session.query(Product).all()
     }
 
 
 @product_route.get("/{product_id}")
-async def get_product(product_id: int, session=Depends(get_db)):
+def get_product(product_id: int, session=Depends(get_db)):
     product = session.query(Product).filter(Product.id == product_id).first()
     if not product:
         raise HTTPException(status_code=404, detail="Product not found")
@@ -47,7 +47,7 @@ async def get_product(product_id: int, session=Depends(get_db)):
 
 
 @product_route.patch("/{product_id}/stock")
-async def update_product_stock(
+def update_product_stock(
     product_id: int,
     body: ProductStockUpdate,
     session=Depends(get_db),

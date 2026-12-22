@@ -54,7 +54,7 @@ async def get_auth():
     return {"message": "Auth"}
 
 @auth_route.post("/register", response_model=RegisterResponse)
-async def register(user: UserCreate, session=Depends(get_db)):
+def register(user: UserCreate, session=Depends(get_db)):
     existing_user = session.query(User).filter(User.email == user.email).first()
     if existing_user:
         raise HTTPException(status_code=400, detail="User already exists")
@@ -80,7 +80,7 @@ async def register(user: UserCreate, session=Depends(get_db)):
 
 
 @auth_route.post("/login", response_model=TokenResponse)
-async def login(login: LoginRequest, session=Depends(get_db)):
+def login(login: LoginRequest, session=Depends(get_db)):
     authenticated_user = authenticate_user(login.email, login.password, session)
     if not authenticated_user:
         raise HTTPException(status_code=400, detail="Invalid credentials")
@@ -91,7 +91,7 @@ async def login(login: LoginRequest, session=Depends(get_db)):
 
 
 @auth_route.post("/login-form")
-async def login_form(login: OAuth2PasswordRequestForm = Depends(), session=Depends(get_db)):
+def login_form(login: OAuth2PasswordRequestForm = Depends(), session=Depends(get_db)):
     authenticated_user = authenticate_user(login.username, login.password, session)
     if not authenticated_user:
         raise HTTPException(status_code=400, detail="Invalid credentials")
