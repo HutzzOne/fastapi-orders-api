@@ -4,7 +4,7 @@
 
 API REST de pedidos construída com **FastAPI**, **SQLAlchemy** e **Alembic**. Usuários se cadastram, autenticam com JWT e gerenciam os próprios pedidos (criar, adicionar/remover itens, finalizar/cancelar). Administradores podem cadastrar produtos e consultar todos os pedidos.
 
-> **Destaque técnico:** o controle de estoque é feito de forma segura contra concorrência. Ao finalizar um pedido, a API usa `UPDATE` condicional para garantir que o pedido só saia de `pending` uma vez e faz a baixa de estoque com `UPDATE ... WHERE stock >= quantidade` (decremento atômico no banco) dentro de uma única transação, com `CHECK (stock >= 0)` na tabela. O comportamento é coberto por testes que disparam requisições simultâneas: [tests/test_estoque_concorrencia.py](tests/test_estoque_concorrencia.py).
+> **Destaque técnico:** o controle de estoque é feito de forma segura contra concorrência. Ao adicionar itens, a API reserva o estoque com `UPDATE ... WHERE stock >= quantidade` (decremento atômico no banco), devolve ao remover itens ou cancelar o pedido, e usa `UPDATE` condicional no status (`WHERE status = 'pending'`) para garantir que o pedido só mude de estado uma vez — tudo na mesma transação, com `CHECK (stock >= 0)` na tabela. O comportamento é coberto por testes que disparam requisições simultâneas: [tests/test_estoque_concorrencia.py](tests/test_estoque_concorrencia.py) e [tests/test_reserva_estoque.py](tests/test_reserva_estoque.py).
 
 ## Stack
 
@@ -30,7 +30,7 @@ API REST de pedidos construída com **FastAPI**, **SQLAlchemy** e **Alembic**. U
 - CRUD de produtos com controle de estoque (criação/ajuste restritos a admin)
 - Total e quantidade do pedido sempre recalculados a partir dos itens
 - Pedidos finalizados ou cancelados não podem ser alterados
-- Baixa atômica de estoque na finalização (sem estoque negativo mesmo com requisições simultâneas)
+- Reserva atômica de estoque ao adicionar itens, com devolução na remoção/cancelamento (sem estoque negativo mesmo com requisições simultâneas)
 - Validação de configuração no startup (falha cedo se variáveis obrigatórias estiverem ausentes/inválidas)
 - Endpoint de health check (`GET /health`)
 - Testes automatizados (auth, autorização, fluxo de pedido e concorrência de estoque)
@@ -93,8 +93,8 @@ docker compose down
 4. **Autorizar no Swagger** com o `token` (Bearer)
 5. **Criar produto** (admin) — `POST /products/` com `{"name": "Camiseta", "price": 59.9, "stock": 10}`
 6. **Criar pedido** — `POST /orders/order`
-7. **Adicionar item** — `POST /orders/order/add_item/{order_id}` com `{"product_id": 1, "quantity": 2}`
-8. **Finalizar pedido** — `POST /orders/order/finish/{order_id}` (baixa o estoque de forma atômica)
+7. **Adicionar item** — `POST /orders/order/add_item/{order_id}` com `{"product_id": 1, "quantity": 2}` (reserva o estoque)
+8. **Finalizar pedido** — `POST /orders/order/finish/{order_id}` (confirma o pedido sem baixar o estoque novamente)
 
 Para criar o admin, cadastre-se em `/auth/register` usando o `ADMIN_EMAIL` e o `ADMIN_PASSWORD` definidos no `.env`.
 
@@ -143,7 +143,7 @@ O corpo de `add_item` é `{"product_id": 1, "quantity": 2}`; nome e preço vêm 
 
 ## Decisões técnicas
 
-- **Concorrência de estoque:** a finalização marca o pedido como `completed` com `UPDATE ... WHERE status = 'pending'` (só uma requisição vence). Em seguida, para cada produto, executa `UPDATE products SET stock = stock - :qtd WHERE id = :id AND stock >= :qtd`. Como a checagem e o decremento acontecem na mesma instrução atômica do banco, não há janela de race condition; se o estoque for insuficiente a transação inteira faz rollback e a API retorna `409`. A tabela também tem `CHECK (stock >= 0)`. Ver testes em [tests/test_estoque_concorrencia.py](tests/test_estoque_concorrencia.py).
+- **Concorrência de estoque:** `add_item` trava o pedido com `UPDATE ... WHERE status = 'pending'` e reserva o estoque com `UPDATE products SET stock = stock - :qtd WHERE id = :id AND stock >= :qtd`. Como a checagem e o decremento acontecem na mesma instrução atômica do banco, não há janela de race condition; se o estoque for insuficiente a transação inteira faz rollback e a API retorna `409`. `remove_item` e `cancel` devolvem o estoque reservado, e `finish` apenas confirma o status (também com `UPDATE` condicional), sem decrementar novamente. A tabela também tem `CHECK (stock >= 0)`. Ver testes em [tests/test_estoque_concorrencia.py](tests/test_estoque_concorrencia.py) e [tests/test_reserva_estoque.py](tests/test_reserva_estoque.py).
 - **Auth com dois tokens:** access token curto e refresh token de 7 dias, ambos JWT assinados com o mesmo segredo mas com claim `type` (`access`/`refresh`). O middleware de autenticação rejeita refresh token em rotas protegidas, evitando uso indevido.
 - **Recalculo do pedido no servidor:** quantidade e total são recalculados a partir dos itens no banco, não confiando em valores enviados pelo cliente.
 - **Configuração validada no startup:** variáveis obrigatórias (`SECRET_KEY`, `ACCESS_TOKEN_EXPIRE_MINUTES`) são validadas ao iniciar a aplicação, evitando falhas confusas em tempo de execução.
@@ -156,10 +156,10 @@ pytest -q
 ```
 
 Os testes cobrem:
-- concorrência de estoque (20 finalizações simultâneas, finalização repetida do mesmo pedido, alteração de itens durante finalização);
+- concorrência de estoque (20 reservas simultâneas do último item, estoque parcial, finalização repetida do mesmo pedido, alteração de itens durante finalização, cancelamento vs. finalização);
 - autenticação (cadastro, login, refresh, rejeição de refresh como access);
 - autorização (acesso a pedido de outro usuário, rotas admin);
-- fluxo feliz de pedido (criar produto → pedido → item → finalizar → estoque baixado).
+- fluxo feliz de pedido (criar produto → pedido → item com reserva → finalizar → estoque já reservado).
 
 ## CI
 
