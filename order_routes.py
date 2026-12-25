@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import func, update
+from sqlalchemy import update
 
 from dependencies import get_current_admin, get_current_user, get_db, verify_token
 from models import Order, OrderItem, Product, User
@@ -42,28 +42,37 @@ def travar_pedido_pendente(session, order):
     session.refresh(order)
 
 
-def baixar_estoque(session, order_id):
-    quantidades = (
-        session.query(OrderItem.product_id, func.sum(OrderItem.quantity))
-        .filter(OrderItem.order_id == order_id, OrderItem.product_id.isnot(None))
-        .group_by(OrderItem.product_id)
-        .order_by(OrderItem.product_id)
-        .all()
+def reservar_estoque(session, product_id, quantidade):
+    # reserva atômica: o banco só decrementa se ainda houver estoque suficiente
+    result = session.execute(
+        update(Product)
+        .where(Product.id == product_id, Product.stock >= quantidade)
+        .values(stock=Product.stock - quantidade)
+    )
+    if result.rowcount == 0:
+        session.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="Insufficient stock"
+        )
+
+
+def liberar_estoque(session, product_id, quantidade):
+    session.execute(
+        update(Product)
+        .where(Product.id == product_id)
+        .values(stock=Product.stock + quantidade)
     )
 
-    for product_id, quantidade in quantidades:
-        # baixa atômica: o banco só decrementa se ainda houver estoque suficiente
-        result = session.execute(
-            update(Product)
-            .where(Product.id == product_id, Product.stock >= quantidade)
-            .values(stock=Product.stock - quantidade)
-        )
-        if result.rowcount == 0:
-            session.rollback()
-            raise HTTPException(
-                status_code=409,
-                detail=f"Insufficient stock for product {product_id}"
-            )
+
+def liberar_estoque_do_pedido(session, order_id):
+    itens = (
+        session.query(OrderItem.product_id, OrderItem.quantity)
+        .filter(OrderItem.order_id == order_id, OrderItem.product_id.isnot(None))
+        .all()
+    )
+    for product_id, quantidade in itens:
+        liberar_estoque(session, product_id, quantidade)
 
 
 def verificar_pedido_aberto(order):
@@ -133,6 +142,7 @@ def cancel_order(
     verificar_pedido_aberto(order)
 
     mudar_status_se_pendente(session, order_id, "cancelled")
+    liberar_estoque_do_pedido(session, order_id)
 
     session.commit()
     session.refresh(order)
@@ -178,11 +188,8 @@ def add_item_to_order(
             detail="Product not found"
         )
 
-    if product.stock < item.quantity:
-        raise HTTPException(
-            status_code=409,
-            detail="Insufficient stock"
-        )
+    travar_pedido_pendente(session, order)
+    reservar_estoque(session, product.id, item.quantity)
 
     order_item = OrderItem(
         order_id=order_id,
@@ -193,7 +200,6 @@ def add_item_to_order(
         price=product.price
     )
 
-    travar_pedido_pendente(session, order)
     session.add(order_item)
     recalcular_pedido(session, order)
 
@@ -246,6 +252,8 @@ def remove_item_from_order(
         )
 
     travar_pedido_pendente(session, order)
+    if order_item.product_id is not None:
+        liberar_estoque(session, order_item.product_id, order_item.quantity)
     session.delete(order_item)
     recalcular_pedido(session, order)
 
@@ -287,8 +295,8 @@ def finish_order(
 
     verificar_pedido_aberto(order)
 
+    # o estoque já foi reservado no add_item; finalizar só confirma o pedido
     mudar_status_se_pendente(session, order_id, "completed")
-    baixar_estoque(session, order_id)
 
     session.commit()
     session.refresh(order)

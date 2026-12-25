@@ -34,28 +34,44 @@ async def criar_pedido_com_item(client, headers, product_id, quantity=1):
     return order["id"]
 
 
-async def finalizar_simultaneamente(chamadas):
+async def reservar_e_finalizar_simultaneamente(chamadas):
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        pedidos = [await criar_pedido_com_item(client, h, pid) for h, pid in chamadas["pedidos"]]
-        alvos = chamadas.get("alvos") or list(zip(pedidos, [h for h, _ in chamadas["pedidos"]]))
-        respostas = await asyncio.gather(*[
-            client.post(f"/orders/order/finish/{order_id}", headers=headers)
-            for order_id, headers in alvos
+        pedidos = [
+            (await client.post("/orders/order", headers=h)).json()["order"]["id"]
+            for h, _ in chamadas["pedidos"]
+        ]
+        adicoes = await asyncio.gather(*[
+            client.post(
+                f"/orders/order/add_item/{order_id}",
+                json={"product_id": pid, "quantity": 1},
+                headers=h,
+            )
+            for (h, pid), order_id in zip(chamadas["pedidos"], pedidos)
         ])
-    return pedidos, [r.status_code for r in respostas]
+        vencedores = [
+            (order_id, h)
+            for (h, _), order_id, r in zip(chamadas["pedidos"], pedidos, adicoes)
+            if r.status_code == 200
+        ]
+        finalizacoes = await asyncio.gather(*[
+            client.post(f"/orders/order/finish/{order_id}", headers=h)
+            for order_id, h in vencedores
+        ])
+    return [r.status_code for r in adicoes], [r.status_code for r in finalizacoes]
 
 
 def test_20_pedidos_disputando_o_ultimo_item(session):
     headers = criar_usuarios(session, N_REQUISICOES)
     product_id = criar_produto(session, stock=1)
 
-    _, status = asyncio.run(finalizar_simultaneamente(
+    add_status, finish_status = asyncio.run(reservar_e_finalizar_simultaneamente(
         {"pedidos": [(h, product_id) for h in headers]}
     ))
 
-    assert status.count(200) == 1
-    assert status.count(409) == N_REQUISICOES - 1
+    assert add_status.count(200) == 1
+    assert add_status.count(409) == N_REQUISICOES - 1
+    assert finish_status == [200]
     session.expire_all()
     assert session.get(Product, product_id).stock == 0
     assert session.query(Order).filter(Order.status == "completed").count() == 1
@@ -66,12 +82,13 @@ def test_estoque_parcial_nunca_fica_negativo(session):
     headers = criar_usuarios(session, N_REQUISICOES)
     product_id = criar_produto(session, stock=5)
 
-    _, status = asyncio.run(finalizar_simultaneamente(
+    add_status, finish_status = asyncio.run(reservar_e_finalizar_simultaneamente(
         {"pedidos": [(h, product_id) for h in headers]}
     ))
 
-    assert status.count(200) == 5
-    assert status.count(409) == N_REQUISICOES - 5
+    assert add_status.count(200) == 5
+    assert add_status.count(409) == N_REQUISICOES - 5
+    assert finish_status.count(200) == 5
     session.expire_all()
     assert session.get(Product, product_id).stock == 0
 
