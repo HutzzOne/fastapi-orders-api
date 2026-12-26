@@ -42,7 +42,7 @@ def test_register_rejects_password_over_72_chars(client):
 
 
 def test_register_rejects_multibyte_password_over_72_bytes(client):
-    # 40 caracteres, mas 80 bytes em UTF-8: o limite do bcrypt é em bytes
+    # 40 characters, but 80 bytes in UTF-8: the bcrypt limit is in bytes
     r = client.post("/auth/register", json={**VALID_USER, "password": "é" * 40})
     assert r.status_code == 422
     assert r.json()["detail"][0]["loc"][-1] == "password"

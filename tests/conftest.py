@@ -20,7 +20,7 @@ from config import hash_password  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
-def banco_limpo():
+def clean_db():
     base.metadata.drop_all(db)
     base.metadata.create_all(db)
     yield

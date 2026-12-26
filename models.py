@@ -14,17 +14,17 @@ from sqlalchemy.orm import declarative_base
 
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./banco.db")
 
-# conexão com o banco de dados
-# no SQLite, "timeout" faz a escrita concorrente esperar o lock em vez de falhar com "database is locked"
+# database connection
+# In SQLite, "timeout" makes concurrent writes wait for the lock instead of failing with "database is locked"
 db = create_engine(
     DATABASE_URL,
     connect_args={"check_same_thread": False, "timeout": 30} if DATABASE_URL.startswith("sqlite") else {},
 )
 
-# base para criar as tabelas
+# base class for declarative models
 base = declarative_base()
 
-#criar as tabelas
+# table models
 class User(base):
     __tablename__ = "users"
     id = Column(Integer, primary_key=True, autoincrement=True, index=True, nullable=False)
@@ -93,5 +93,5 @@ class OrderItem(base):
         self.quantity = quantity
         self.price = price
 
-#metadados das tabelas
+# table metadata
 metadata = base.metadata

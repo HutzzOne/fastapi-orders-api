@@ -50,7 +50,7 @@ def authenticate_user(email: str, password: str, session):
 
 @auth_route.get("/")
 async def get_auth():
-    """Rota de verificação do módulo de autenticação."""
+    """Health-check route for the auth module."""
     return {"message": "Auth"}
 
 @auth_route.post("/register", response_model=RegisterResponse)

@@ -6,7 +6,7 @@ def test_full_order_flow(client, session):
     admin = make_user(session, name="admin", email="admin2@example.com", admin=True)
     user = make_user(session, name="buyer", email="buyer@example.com", admin=False)
 
-    # admin cria produto
+    # admin creates product
     p = client.post(
         "/products/",
         json={"name": "Camiseta", "price": 59.9, "stock": 10},
@@ -15,11 +15,11 @@ def test_full_order_flow(client, session):
     assert p.status_code == 200
     product_id = p.json()["product"]["id"]
 
-    # usuário cria pedido
+    # user creates order
     order = client.post("/orders/order", headers=auth_header(user.id)).json()["order"]
     order_id = order["id"]
 
-    # adiciona item
+    # adds item
     add = client.post(
         f"/orders/order/add_item/{order_id}",
         json={"product_id": product_id, "quantity": 2},
@@ -30,7 +30,7 @@ def test_full_order_flow(client, session):
     assert body["order"]["quantity"] == 2
     assert body["order"]["price"] == 119.8
 
-    # finaliza
+    # finishes
     finish = client.post(f"/orders/order/finish/{order_id}", headers=auth_header(user.id))
     assert finish.status_code == 200
     assert finish.json()["order"]["status"] == "completed"
