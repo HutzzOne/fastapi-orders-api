@@ -12,19 +12,19 @@ order_route = APIRouter(
 )
 
 
-def recalcular_pedido(session, order):
+def recalculate_order(session, order):
     session.flush()
-    itens = session.query(OrderItem).filter(OrderItem.order_id == order.id).all()
-    order.quantity = sum(i.quantity for i in itens)
-    order.price = round(sum(i.price * i.quantity for i in itens), 2)
+    items = session.query(OrderItem).filter(OrderItem.order_id == order.id).all()
+    order.quantity = sum(i.quantity for i in items)
+    order.price = round(sum(i.price * i.quantity for i in items), 2)
 
 
-def mudar_status_se_pendente(session, order_id, novo_status):
-    # UPDATE condicional: entre requisições simultâneas, só uma consegue tirar o pedido de "pending"
+def set_status_if_pending(session, order_id, new_status):
+    # Conditional UPDATE: under concurrent requests, only one can move the order out of "pending"
     result = session.execute(
         update(Order)
         .where(Order.id == order_id, Order.status == "pending")
-        .values(status=novo_status)
+        .values(status=new_status)
     )
     if result.rowcount == 0:
         session.rollback()
@@ -34,20 +34,20 @@ def mudar_status_se_pendente(session, order_id, novo_status):
         )
 
 
-def travar_pedido_pendente(session, order):
-    # trava a linha do pedido (e confere o status) antes de alterar itens,
-    # para não concorrer com uma finalização em andamento; depois relê o pedido
-    # já com o lock, para recalcular os totais a partir do estado atual
-    mudar_status_se_pendente(session, order.id, "pending")
+def lock_pending_order(session, order):
+    # Lock the order row (and check status) before changing items, so it
+    # cannot race with an in-progress finish; then reload the order under
+    # the lock to recalculate totals from the current state
+    set_status_if_pending(session, order.id, "pending")
     session.refresh(order)
 
 
-def reservar_estoque(session, product_id, quantidade):
-    # reserva atômica: o banco só decrementa se ainda houver estoque suficiente
+def reserve_stock(session, product_id, quantity):
+    # Atomic reservation: the DB only decrements if enough stock remains
     result = session.execute(
         update(Product)
-        .where(Product.id == product_id, Product.stock >= quantidade)
-        .values(stock=Product.stock - quantidade)
+        .where(Product.id == product_id, Product.stock >= quantity)
+        .values(stock=Product.stock - quantity)
     )
     if result.rowcount == 0:
         session.rollback()
@@ -57,25 +57,25 @@ def reservar_estoque(session, product_id, quantidade):
         )
 
 
-def liberar_estoque(session, product_id, quantidade):
+def release_stock(session, product_id, quantity):
     session.execute(
         update(Product)
         .where(Product.id == product_id)
-        .values(stock=Product.stock + quantidade)
+        .values(stock=Product.stock + quantity)
     )
 
 
-def liberar_estoque_do_pedido(session, order_id):
-    itens = (
+def release_order_stock(session, order_id):
+    items = (
         session.query(OrderItem.product_id, OrderItem.quantity)
         .filter(OrderItem.order_id == order_id, OrderItem.product_id.isnot(None))
         .all()
     )
-    for product_id, quantidade in itens:
-        liberar_estoque(session, product_id, quantidade)
+    for product_id, quantity in items:
+        release_stock(session, product_id, quantity)
 
 
-def verificar_pedido_aberto(order):
+def ensure_order_is_open(order):
     if order.status != "pending":
         raise HTTPException(
             status_code=400,
@@ -139,10 +139,10 @@ def cancel_order(
             detail="User is not authorized"
         )
 
-    verificar_pedido_aberto(order)
+    ensure_order_is_open(order)
 
-    mudar_status_se_pendente(session, order_id, "cancelled")
-    liberar_estoque_do_pedido(session, order_id)
+    set_status_if_pending(session, order_id, "cancelled")
+    release_order_stock(session, order_id)
 
     session.commit()
     session.refresh(order)
@@ -176,7 +176,7 @@ def add_item_to_order(
             detail="User is not authorized"
         )
 
-    verificar_pedido_aberto(order)
+    ensure_order_is_open(order)
 
     product = session.query(Product).filter(
         Product.id == item.product_id
@@ -188,8 +188,8 @@ def add_item_to_order(
             detail="Product not found"
         )
 
-    travar_pedido_pendente(session, order)
-    reservar_estoque(session, product.id, item.quantity)
+    lock_pending_order(session, order)
+    reserve_stock(session, product.id, item.quantity)
 
     order_item = OrderItem(
         order_id=order_id,
@@ -201,7 +201,7 @@ def add_item_to_order(
     )
 
     session.add(order_item)
-    recalcular_pedido(session, order)
+    recalculate_order(session, order)
 
     session.commit()
 
@@ -238,7 +238,7 @@ def remove_item_from_order(
             detail="User is not authorized"
         )
 
-    verificar_pedido_aberto(order)
+    ensure_order_is_open(order)
 
     order_item = session.query(OrderItem).filter(
         OrderItem.id == item_id,
@@ -251,11 +251,11 @@ def remove_item_from_order(
             detail="Order item not found"
         )
 
-    travar_pedido_pendente(session, order)
+    lock_pending_order(session, order)
     if order_item.product_id is not None:
-        liberar_estoque(session, order_item.product_id, order_item.quantity)
+        release_stock(session, order_item.product_id, order_item.quantity)
     session.delete(order_item)
-    recalcular_pedido(session, order)
+    recalculate_order(session, order)
 
     session.commit()
 
@@ -269,8 +269,8 @@ def remove_item_from_order(
     }
 
 
-# rota síncrona: o FastAPI roda em threadpool, então requisições simultâneas
-# realmente concorrem no banco (e não bloqueiam o event loop)
+# Sync route: FastAPI runs it in a threadpool, so concurrent requests
+# really contend on the DB without blocking the event loop
 @order_route.post("/order/finish/{order_id}")
 def finish_order(
     order_id: int,
@@ -293,10 +293,10 @@ def finish_order(
             detail="User is not authorized"
         )
 
-    verificar_pedido_aberto(order)
+    ensure_order_is_open(order)
 
-    # o estoque já foi reservado no add_item; finalizar só confirma o pedido
-    mudar_status_se_pendente(session, order_id, "completed")
+    # Stock was already reserved in add_item; finishing only confirms the order
+    set_status_if_pending(session, order_id, "completed")
 
     session.commit()
     session.refresh(order)

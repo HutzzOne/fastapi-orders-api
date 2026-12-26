@@ -9,7 +9,7 @@ from pydantic import (
     field_validator,
 )
 
-# bcrypt só considera os primeiros 72 bytes da senha
+# bcrypt only considers the first 72 bytes of the password
 BCRYPT_MAX_PASSWORD_BYTES = 72
 
 Name = Annotated[

@@ -32,7 +32,7 @@ oauth2_scheme = OAuth2PasswordBearer(tokenUrl="auth/login-form")
 
 def hash_password(password: str) -> str:
     salt = bcrypt.gensalt()
-    # decode('utf-8') converte bytes para string para salvar no banco de dados
+    # decode('utf-8') converts bytes to str for storing in the database
     return bcrypt.hashpw(password.encode("utf-8"), salt).decode("utf-8")
 
 

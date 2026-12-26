@@ -6,24 +6,24 @@ from main import app
 from auth_routes import generate_token
 from models import Order, OrderItem, Product, User
 
-N_REQUISICOES = 20
+N_REQUESTS = 20
 
 
-def criar_usuarios(session, n):
-    usuarios = [User(name=f"user{i}", email=f"user{i}@example.com", password="x") for i in range(n)]
-    session.add_all(usuarios)
+def create_users(session, n):
+    users = [User(name=f"user{i}", email=f"user{i}@example.com", password="x") for i in range(n)]
+    session.add_all(users)
     session.commit()
-    return [{"Authorization": f"Bearer {generate_token(u.id)}"} for u in usuarios]
+    return [{"Authorization": f"Bearer {generate_token(u.id)}"} for u in users]
 
 
-def criar_produto(session, stock):
-    produto = Product(name="Último item", price=10.0, stock=stock)
-    session.add(produto)
+def create_product(session, stock):
+    product = Product(name="Last item", price=10.0, stock=stock)
+    session.add(product)
     session.commit()
-    return produto.id
+    return product.id
 
 
-async def criar_pedido_com_item(client, headers, product_id, quantity=1):
+async def create_order_with_item(client, headers, product_id, quantity=1):
     order = (await client.post("/orders/order", headers=headers)).json()["order"]
     r = await client.post(
         f"/orders/order/add_item/{order['id']}",
@@ -34,124 +34,124 @@ async def criar_pedido_com_item(client, headers, product_id, quantity=1):
     return order["id"]
 
 
-async def reservar_e_finalizar_simultaneamente(chamadas):
+async def reserve_and_finish_concurrently(calls):
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        pedidos = [
+        orders = [
             (await client.post("/orders/order", headers=h)).json()["order"]["id"]
-            for h, _ in chamadas["pedidos"]
+            for h, _ in calls["orders"]
         ]
-        adicoes = await asyncio.gather(*[
+        additions = await asyncio.gather(*[
             client.post(
                 f"/orders/order/add_item/{order_id}",
                 json={"product_id": pid, "quantity": 1},
                 headers=h,
             )
-            for (h, pid), order_id in zip(chamadas["pedidos"], pedidos)
+            for (h, pid), order_id in zip(calls["orders"], orders)
         ])
-        vencedores = [
+        winners = [
             (order_id, h)
-            for (h, _), order_id, r in zip(chamadas["pedidos"], pedidos, adicoes)
+            for (h, _), order_id, r in zip(calls["orders"], orders, additions)
             if r.status_code == 200
         ]
-        finalizacoes = await asyncio.gather(*[
+        finishes = await asyncio.gather(*[
             client.post(f"/orders/order/finish/{order_id}", headers=h)
-            for order_id, h in vencedores
+            for order_id, h in winners
         ])
-    return [r.status_code for r in adicoes], [r.status_code for r in finalizacoes]
+    return [r.status_code for r in additions], [r.status_code for r in finishes]
 
 
-def test_20_pedidos_disputando_o_ultimo_item(session):
-    headers = criar_usuarios(session, N_REQUISICOES)
-    product_id = criar_produto(session, stock=1)
+def test_20_orders_competing_for_last_item(session):
+    headers = create_users(session, N_REQUESTS)
+    product_id = create_product(session, stock=1)
 
-    add_status, finish_status = asyncio.run(reservar_e_finalizar_simultaneamente(
-        {"pedidos": [(h, product_id) for h in headers]}
+    add_status, finish_status = asyncio.run(reserve_and_finish_concurrently(
+        {"orders": [(h, product_id) for h in headers]}
     ))
 
     assert add_status.count(200) == 1
-    assert add_status.count(409) == N_REQUISICOES - 1
+    assert add_status.count(409) == N_REQUESTS - 1
     assert finish_status == [200]
     session.expire_all()
     assert session.get(Product, product_id).stock == 0
     assert session.query(Order).filter(Order.status == "completed").count() == 1
-    assert session.query(Order).filter(Order.status == "pending").count() == N_REQUISICOES - 1
+    assert session.query(Order).filter(Order.status == "pending").count() == N_REQUESTS - 1
 
 
-def test_estoque_parcial_nunca_fica_negativo(session):
-    headers = criar_usuarios(session, N_REQUISICOES)
-    product_id = criar_produto(session, stock=5)
+def test_partial_stock_never_goes_negative(session):
+    headers = create_users(session, N_REQUESTS)
+    product_id = create_product(session, stock=5)
 
-    add_status, finish_status = asyncio.run(reservar_e_finalizar_simultaneamente(
-        {"pedidos": [(h, product_id) for h in headers]}
+    add_status, finish_status = asyncio.run(reserve_and_finish_concurrently(
+        {"orders": [(h, product_id) for h in headers]}
     ))
 
     assert add_status.count(200) == 5
-    assert add_status.count(409) == N_REQUISICOES - 5
+    assert add_status.count(409) == N_REQUESTS - 5
     assert finish_status.count(200) == 5
     session.expire_all()
     assert session.get(Product, product_id).stock == 0
 
 
-def test_mesmo_pedido_finalizado_varias_vezes_baixa_estoque_uma_vez(session):
-    headers = criar_usuarios(session, 1)[0]
-    product_id = criar_produto(session, stock=10)
+def test_same_order_finished_repeatedly_reserves_stock_once(session):
+    headers = create_users(session, 1)[0]
+    product_id = create_product(session, stock=10)
 
-    async def cenario():
+    async def scenario():
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-            order_id = await criar_pedido_com_item(client, headers, product_id, quantity=3)
-            respostas = await asyncio.gather(*[
+            order_id = await create_order_with_item(client, headers, product_id, quantity=3)
+            responses = await asyncio.gather(*[
                 client.post(f"/orders/order/finish/{order_id}", headers=headers)
-                for _ in range(N_REQUISICOES)
+                for _ in range(N_REQUESTS)
             ])
-        return [r.status_code for r in respostas]
+        return [r.status_code for r in responses]
 
-    status = asyncio.run(cenario())
+    status = asyncio.run(scenario())
 
     assert status.count(200) == 1
     session.expire_all()
     assert session.get(Product, product_id).stock == 7
 
 
-def test_adicionar_itens_durante_finalizacao_mantem_estoque_consistente(session):
-    headers = criar_usuarios(session, 1)[0]
-    product_id = criar_produto(session, stock=100)
+def test_adding_items_during_finish_keeps_stock_consistent(session):
+    headers = create_users(session, 1)[0]
+    product_id = create_product(session, stock=100)
 
-    async def cenario():
+    async def scenario():
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-            order_id = await criar_pedido_com_item(client, headers, product_id)
+            order_id = await create_order_with_item(client, headers, product_id)
             add = [
                 client.post(
                     f"/orders/order/add_item/{order_id}",
                     json={"product_id": product_id, "quantity": 1},
                     headers=headers,
                 )
-                for _ in range(N_REQUISICOES)
+                for _ in range(N_REQUESTS)
             ]
             finish = client.post(f"/orders/order/finish/{order_id}", headers=headers)
-            respostas = await asyncio.gather(*add[:10], finish, *add[10:])
-            return order_id, respostas[10].status_code
+            responses = await asyncio.gather(*add[:10], finish, *add[10:])
+            return order_id, responses[10].status_code
 
-    order_id, status_finish = asyncio.run(cenario())
+    order_id, finish_status = asyncio.run(scenario())
 
-    assert status_finish == 200
+    assert finish_status == 200
     session.expire_all()
-    itens = session.query(OrderItem).filter(OrderItem.order_id == order_id).all()
-    assert session.get(Product, product_id).stock == 100 - sum(i.quantity for i in itens)
-    assert session.get(Order, order_id).quantity == sum(i.quantity for i in itens)
+    items = session.query(OrderItem).filter(OrderItem.order_id == order_id).all()
+    assert session.get(Product, product_id).stock == 100 - sum(i.quantity for i in items)
+    assert session.get(Order, order_id).quantity == sum(i.quantity for i in items)
 
 
-def test_adicionar_e_remover_itens_simultaneamente_mantem_totais(session):
-    headers = criar_usuarios(session, 1)[0]
-    product_id = criar_produto(session, stock=100)
+def test_adding_and_removing_items_concurrently_keeps_totals(session):
+    headers = create_users(session, 1)[0]
+    product_id = create_product(session, stock=100)
 
-    async def cenario():
+    async def scenario():
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-            order_id = await criar_pedido_com_item(client, headers, product_id)
-            for _ in range(N_REQUISICOES - 1):
+            order_id = await create_order_with_item(client, headers, product_id)
+            for _ in range(N_REQUESTS - 1):
                 await client.post(
                     f"/orders/order/add_item/{order_id}",
                     json={"product_id": product_id, "quantity": 1},
@@ -159,9 +159,9 @@ def test_adicionar_e_remover_itens_simultaneamente_mantem_totais(session):
                 )
             item_ids = [i.id for i in session.query(OrderItem).filter(OrderItem.order_id == order_id)]
             await asyncio.gather(*[
-                chamada
+                call
                 for item_id in item_ids
-                for chamada in (
+                for call in (
                     client.post(f"/orders/order/remove_item/{order_id}/{item_id}", headers=headers),
                     client.post(
                         f"/orders/order/add_item/{order_id}",
@@ -172,10 +172,10 @@ def test_adicionar_e_remover_itens_simultaneamente_mantem_totais(session):
             ])
             return order_id
 
-    order_id = asyncio.run(cenario())
+    order_id = asyncio.run(scenario())
 
     session.expire_all()
-    itens = session.query(OrderItem).filter(OrderItem.order_id == order_id).all()
+    items = session.query(OrderItem).filter(OrderItem.order_id == order_id).all()
     order = session.get(Order, order_id)
-    assert order.quantity == sum(i.quantity for i in itens)
-    assert order.price == round(sum(i.price * i.quantity for i in itens), 2)
+    assert order.quantity == sum(i.quantity for i in items)
+    assert order.price == round(sum(i.price * i.quantity for i in items), 2)

@@ -55,7 +55,7 @@ def test_refresh_rejects_invalid_token(client):
 def test_refresh_token_is_not_accepted_as_access_token(client):
     client.post("/auth/register", json={"name": "Ana", "email": "ana@example.com", "password": "secret123"})
     login = client.post("/auth/login", json={"email": "ana@example.com", "password": "secret123"}).json()
-    # usa o refresh token como bearer em uma rota protegida
+    # use the refresh token as a bearer on a protected route
     r = client.get("/products/", headers={"Authorization": f"Bearer {login['refresh_token']}"})
     assert r.status_code == 401
     assert r.json()["detail"] == "Invalid token type"
