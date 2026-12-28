@@ -1,5 +1,6 @@
 import os
 import tempfile
+import uuid
 
 _db_dir = tempfile.mkdtemp()
 os.environ["DATABASE_URL"] = f"sqlite:///{os.path.join(_db_dir, 'test.db')}"
@@ -51,3 +52,11 @@ def make_user(session, *, name="user", email="user@example.com", password="pass1
 
 def auth_header(user_id: int) -> dict:
     return {"Authorization": f"Bearer {generate_token(user_id)}"}
+
+
+def write_headers(user_id: int, key: str | None = None) -> dict:
+    return {**auth_header(user_id), "Idempotency-Key": key or uuid.uuid4().hex}
+
+
+def with_new_key(headers: dict) -> dict:
+    return {**headers, "Idempotency-Key": uuid.uuid4().hex}

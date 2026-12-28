@@ -1,5 +1,5 @@
 from models import Product
-from tests.conftest import auth_header, make_user
+from tests.conftest import auth_header, make_user, write_headers
 
 
 def test_protected_route_requires_token(client):
@@ -11,7 +11,7 @@ def test_user_cannot_access_other_users_order(client, session):
     owner = make_user(session, name="owner", email="owner@example.com")
     other = make_user(session, name="other", email="other@example.com")
 
-    order = client.post("/orders/order", headers=auth_header(owner.id)).json()["order"]
+    order = client.post("/orders/order", headers=write_headers(owner.id)).json()["order"]
 
     r = client.get(f"/orders/order/{order['id']}", headers=auth_header(other.id))
     assert r.status_code == 403
@@ -22,9 +22,9 @@ def test_user_cannot_cancel_other_users_order(client, session):
     owner = make_user(session, name="owner", email="owner@example.com")
     other = make_user(session, name="other", email="other@example.com")
 
-    order = client.post("/orders/order", headers=auth_header(owner.id)).json()["order"]
+    order = client.post("/orders/order", headers=write_headers(owner.id)).json()["order"]
 
-    r = client.post(f"/orders/order/cancel/{order['id']}", headers=auth_header(other.id))
+    r = client.post(f"/orders/order/cancel/{order['id']}", headers=write_headers(other.id))
     assert r.status_code == 403
 
 

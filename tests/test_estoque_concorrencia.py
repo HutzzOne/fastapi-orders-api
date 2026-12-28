@@ -5,6 +5,7 @@ import httpx
 from main import app
 from auth_routes import generate_token
 from models import Order, OrderItem, Product, User
+from tests.conftest import with_new_key
 
 N_REQUESTS = 20
 
@@ -24,11 +25,11 @@ def create_product(session, stock):
 
 
 async def create_order_with_item(client, headers, product_id, quantity=1):
-    order = (await client.post("/orders/order", headers=headers)).json()["order"]
+    order = (await client.post("/orders/order", headers=with_new_key(headers))).json()["order"]
     r = await client.post(
         f"/orders/order/add_item/{order['id']}",
         json={"product_id": product_id, "quantity": quantity},
-        headers=headers,
+        headers=with_new_key(headers),
     )
     assert r.status_code == 200, r.text
     return order["id"]
@@ -38,14 +39,14 @@ async def reserve_and_finish_concurrently(calls):
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         orders = [
-            (await client.post("/orders/order", headers=h)).json()["order"]["id"]
+            (await client.post("/orders/order", headers=with_new_key(h))).json()["order"]["id"]
             for h, _ in calls["orders"]
         ]
         additions = await asyncio.gather(*[
             client.post(
                 f"/orders/order/add_item/{order_id}",
                 json={"product_id": pid, "quantity": 1},
-                headers=h,
+                headers=with_new_key(h),
             )
             for (h, pid), order_id in zip(calls["orders"], orders)
         ])
@@ -55,7 +56,7 @@ async def reserve_and_finish_concurrently(calls):
             if r.status_code == 200
         ]
         finishes = await asyncio.gather(*[
-            client.post(f"/orders/order/finish/{order_id}", headers=h)
+            client.post(f"/orders/order/finish/{order_id}", headers=with_new_key(h))
             for order_id, h in winners
         ])
     return [r.status_code for r in additions], [r.status_code for r in finishes]
@@ -102,7 +103,7 @@ def test_same_order_finished_repeatedly_reserves_stock_once(session):
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
             order_id = await create_order_with_item(client, headers, product_id, quantity=3)
             responses = await asyncio.gather(*[
-                client.post(f"/orders/order/finish/{order_id}", headers=headers)
+                client.post(f"/orders/order/finish/{order_id}", headers=with_new_key(headers))
                 for _ in range(N_REQUESTS)
             ])
         return [r.status_code for r in responses]
@@ -126,11 +127,11 @@ def test_adding_items_during_finish_keeps_stock_consistent(session):
                 client.post(
                     f"/orders/order/add_item/{order_id}",
                     json={"product_id": product_id, "quantity": 1},
-                    headers=headers,
+                    headers=with_new_key(headers),
                 )
                 for _ in range(N_REQUESTS)
             ]
-            finish = client.post(f"/orders/order/finish/{order_id}", headers=headers)
+            finish = client.post(f"/orders/order/finish/{order_id}", headers=with_new_key(headers))
             responses = await asyncio.gather(*add[:10], finish, *add[10:])
             return order_id, responses[10].status_code
 
@@ -155,18 +156,21 @@ def test_adding_and_removing_items_concurrently_keeps_totals(session):
                 await client.post(
                     f"/orders/order/add_item/{order_id}",
                     json={"product_id": product_id, "quantity": 1},
-                    headers=headers,
+                    headers=with_new_key(headers),
                 )
             item_ids = [i.id for i in session.query(OrderItem).filter(OrderItem.order_id == order_id)]
             await asyncio.gather(*[
                 call
                 for item_id in item_ids
                 for call in (
-                    client.post(f"/orders/order/remove_item/{order_id}/{item_id}", headers=headers),
+                    client.post(
+                        f"/orders/order/remove_item/{order_id}/{item_id}",
+                        headers=with_new_key(headers),
+                    ),
                     client.post(
                         f"/orders/order/add_item/{order_id}",
                         json={"product_id": product_id, "quantity": 1},
-                        headers=headers,
+                        headers=with_new_key(headers),
                     ),
                 )
             ])

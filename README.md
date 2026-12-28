@@ -5,6 +5,8 @@
 API REST de pedidos construída com **FastAPI**, **SQLAlchemy** e **Alembic**. Usuários se cadastram, autenticam com JWT e gerenciam os próprios pedidos (criar, adicionar/remover itens, finalizar/cancelar). Administradores podem cadastrar produtos e consultar todos os pedidos.
 
 > **Destaque técnico:** o controle de estoque é feito de forma segura contra concorrência. Ao adicionar itens, a API reserva o estoque com `UPDATE ... WHERE stock >= quantidade` (decremento atômico no banco), devolve ao remover itens ou cancelar o pedido, e usa `UPDATE` condicional no status (`WHERE status = 'pending'`) para garantir que o pedido só mude de estado uma vez — tudo na mesma transação, com `CHECK (stock >= 0)` na tabela. O comportamento é coberto por testes que disparam requisições simultâneas: [tests/test_estoque_concorrencia.py](tests/test_estoque_concorrencia.py) e [tests/test_reserva_estoque.py](tests/test_reserva_estoque.py).
+>
+> **Idempotência:** toda escrita de pedido exige o cabeçalho `Idempotency-Key`. A chave é registrada na mesma transação da operação (constraint única por usuário + chave), então retries após timeout ou requisições simultâneas com a mesma chave devolvem a resposta original sem reservar estoque duas vezes. Se a chave for reutilizada com payload/rota diferente, a API retorna `409`; se a operação falhar, a transação faz rollback e a chave continua disponível. Ver [tests/test_idempotency.py](tests/test_idempotency.py).
 
 ## Stack
 
@@ -31,6 +33,7 @@ API REST de pedidos construída com **FastAPI**, **SQLAlchemy** e **Alembic**. U
 - Total e quantidade do pedido sempre recalculados a partir dos itens
 - Pedidos finalizados ou cancelados não podem ser alterados
 - Reserva atômica de estoque ao adicionar itens, com devolução na remoção/cancelamento (sem estoque negativo mesmo com requisições simultâneas)
+- Idempotência nas rotas de escrita de pedido via `Idempotency-Key` (retries e duplicatas concorrentes não alteram estoque duas vezes)
 - Validação de configuração no startup (falha cedo se variáveis obrigatórias estiverem ausentes/inválidas)
 - Endpoint de health check (`GET /health`)
 - Testes automatizados (auth, autorização, fluxo de pedido e concorrência de estoque)
@@ -92,9 +95,11 @@ docker compose down
 3. **Consultar perfil** — `GET /auth/me` (com Bearer token)
 4. **Autorizar no Swagger** com o `token` (Bearer)
 5. **Criar produto** (admin) — `POST /products/` com `{"name": "Camiseta", "price": 59.9, "stock": 10}`
-6. **Criar pedido** — `POST /orders/order`
-7. **Adicionar item** — `POST /orders/order/add_item/{order_id}` com `{"product_id": 1, "quantity": 2}` (reserva o estoque)
-8. **Finalizar pedido** — `POST /orders/order/finish/{order_id}` (confirma o pedido sem baixar o estoque novamente)
+6. **Criar pedido** — `POST /orders/order` com o cabeçalho `Idempotency-Key: <uuid>`
+7. **Adicionar item** — `POST /orders/order/add_item/{order_id}` com `{"product_id": 1, "quantity": 2}` e um novo `Idempotency-Key` (reserva o estoque)
+8. **Finalizar pedido** — `POST /orders/order/finish/{order_id}` com um novo `Idempotency-Key` (confirma o pedido sem baixar o estoque novamente)
+
+Use um valor único (por exemplo, um UUID) por operação. Em caso de timeout, reenvie a mesma requisição com a mesma chave para receber a resposta original sem duplicar o efeito.
 
 Para criar o admin, cadastre-se em `/auth/register` usando o `ADMIN_EMAIL` e o `ADMIN_PASSWORD` definidos no `.env`.
 
@@ -123,7 +128,7 @@ Para criar o admin, cadastre-se em `/auth/register` usando o `ADMIN_EMAIL` e o `
 | GET | `/orders/order_user/{user_id}` | Pedidos de um usuário |
 | GET | `/orders/all` | Todos os pedidos (somente admin) |
 
-O corpo de `add_item` é `{"product_id": 1, "quantity": 2}`; nome e preço vêm do produto cadastrado.
+Todas as rotas `POST` de pedido exigem o cabeçalho `Idempotency-Key` (até 255 caracteres, único por usuário e operação). Reenviar a mesma chave com a mesma rota e o mesmo corpo devolve a resposta gravada; reutilizar a chave com outra rota ou outro corpo retorna `409`. O corpo de `add_item` é `{"product_id": 1, "quantity": 2}`; nome e preço vêm do produto cadastrado.
 
 ### Produtos (`/products`) — exigem token
 
@@ -144,6 +149,7 @@ O corpo de `add_item` é `{"product_id": 1, "quantity": 2}`; nome e preço vêm 
 ## Decisões técnicas
 
 - **Concorrência de estoque:** `add_item` trava o pedido com `UPDATE ... WHERE status = 'pending'` e reserva o estoque com `UPDATE products SET stock = stock - :qtd WHERE id = :id AND stock >= :qtd`. Como a checagem e o decremento acontecem na mesma instrução atômica do banco, não há janela de race condition; se o estoque for insuficiente a transação inteira faz rollback e a API retorna `409`. `remove_item` e `cancel` devolvem o estoque reservado, e `finish` apenas confirma o status (também com `UPDATE` condicional), sem decrementar novamente. A tabela também tem `CHECK (stock >= 0)`. Ver testes em [tests/test_estoque_concorrencia.py](tests/test_estoque_concorrencia.py) e [tests/test_reserva_estoque.py](tests/test_reserva_estoque.py).
+- **Idempotência de escrita:** as rotas que criam/alteram/cancelam/finalizam pedido exigem `Idempotency-Key`. Uma constraint única em `(user_id, key)` é inserida no início da mesma transação da operação: requisições concorrentes com a mesma chave ficam bloqueadas até a primeira gravar, e a perdedora faz rollback e devolve a resposta salva (`status_code` + JSON). O hash da rota + corpo (`scope`) impede reutilizar a mesma chave para uma operação diferente (`409`), e qualquer falha da operação faz rollback da chave, permitindo retry. A migration correspondente está em [alembic/versions/9f3a1c7d2e40_add_idempotency_records.py](alembic/versions/9f3a1c7d2e40_add_idempotency_records.py).
 - **Auth com dois tokens:** access token curto e refresh token de 7 dias, ambos JWT assinados com o mesmo segredo mas com claim `type` (`access`/`refresh`). O middleware de autenticação rejeita refresh token em rotas protegidas, evitando uso indevido.
 - **Recalculo do pedido no servidor:** quantidade e total são recalculados a partir dos itens no banco, não confiando em valores enviados pelo cliente.
 - **Configuração validada no startup:** variáveis obrigatórias (`SECRET_KEY`, `ACCESS_TOKEN_EXPIRE_MINUTES`) são validadas ao iniciar a aplicação, evitando falhas confusas em tempo de execução.
@@ -157,6 +163,7 @@ pytest -q
 
 Os testes cobrem:
 - concorrência de estoque (20 reservas simultâneas do último item, estoque parcial, finalização repetida do mesmo pedido, alteração de itens durante finalização, cancelamento vs. finalização);
+- idempotência (chave obrigatória, retry e 20 requisições simultâneas com a mesma chave, conflito de payload/rota, isolamento entre usuários, falha não consome a chave, retry de todas as rotas de pedido);
 - autenticação (cadastro, login, refresh, rejeição de refresh como access);
 - autorização (acesso a pedido de outro usuário, rotas admin);
 - fluxo feliz de pedido (criar produto → pedido → item com reserva → finalizar → estoque já reservado).
@@ -180,6 +187,7 @@ pytest -q
 ├── order_routes.py          # rotas de pedidos
 ├── product_routes.py        # rotas de produtos e estoque
 ├── dependencies.py          # sessão do banco, validação do token e usuário atual
+├── idempotency.py           # validação da Idempotency-Key e controle de retries
 ├── models.py                # modelos SQLAlchemy
 ├── schemas.py               # schemas Pydantic
 ├── alembic/                 # migrations
