@@ -4,7 +4,7 @@ import httpx
 
 from main import app
 from models import Order, OrderItem, Product, User
-from tests.conftest import auth_header, make_user
+from tests.conftest import auth_header, make_user, with_new_key, write_headers
 
 
 def _create_users(session, n):
@@ -28,14 +28,14 @@ def _create_product(client, admin, *, name="Camiseta", price=50.0, stock=10):
 
 
 def _create_order(client, user):
-    return client.post("/orders/order", headers=auth_header(user.id)).json()["order"]["id"]
+    return client.post("/orders/order", headers=write_headers(user.id)).json()["order"]["id"]
 
 
 def _add_item(client, user, order_id, product_id, quantity):
     return client.post(
         f"/orders/order/add_item/{order_id}",
         json={"product_id": product_id, "quantity": quantity},
-        headers=auth_header(user.id),
+        headers=write_headers(user.id),
     )
 
 
@@ -57,7 +57,7 @@ def test_adding_item_reserves_stock_before_finish(client, session):
     session.expire_all()
     assert session.get(Product, product_id).stock == 8
 
-    finish = client.post(f"/orders/order/finish/{order_id}", headers=auth_header(user.id))
+    finish = client.post(f"/orders/order/finish/{order_id}", headers=write_headers(user.id))
     assert finish.status_code == 200
     session.expire_all()
     assert session.get(Product, product_id).stock == 8
@@ -75,7 +75,7 @@ def test_removing_item_releases_reserved_stock(client, session):
 
     remove = client.post(
         f"/orders/order/remove_item/{order_id}/{item_id}",
-        headers=auth_header(user.id),
+        headers=write_headers(user.id),
     )
     assert remove.status_code == 200
     session.expire_all()
@@ -98,7 +98,7 @@ def test_canceling_order_releases_all_reserved_items(client, session):
     assert session.get(Product, product_a).stock == 8
     assert session.get(Product, product_b).stock == 2
 
-    cancel = client.post(f"/orders/order/cancel/{order_id}", headers=auth_header(user.id))
+    cancel = client.post(f"/orders/order/cancel/{order_id}", headers=write_headers(user.id))
     assert cancel.status_code == 200
     session.expire_all()
     assert session.get(Order, order_id).status == "cancelled"
@@ -132,14 +132,14 @@ def test_concurrent_reservations_never_oversell_stock(session):
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
             orders = [
-                (await client.post("/orders/order", headers=h)).json()["order"]["id"]
+                (await client.post("/orders/order", headers=with_new_key(h))).json()["order"]["id"]
                 for h in headers
             ]
             responses = await asyncio.gather(*[
                 client.post(
                     f"/orders/order/add_item/{order_id}",
                     json={"product_id": pid, "quantity": 1},
-                    headers=h,
+                    headers=with_new_key(h),
                 )
                 for order_id, h in zip(orders, headers)
             ])
@@ -152,7 +152,7 @@ def test_concurrent_reservations_never_oversell_stock(session):
     assert session.get(Product, pid).stock == 0
 
     winner = status.index(200)
-    finish = asyncio.run(_finish(orders[winner], headers[winner]))
+    finish = asyncio.run(_finish(orders[winner], with_new_key(headers[winner])))
     assert finish == 200
     session.expire_all()
     assert session.get(Product, pid).stock == 0
@@ -170,16 +170,16 @@ def test_concurrent_cancel_and_finish_keeps_stock_consistent(session):
     async def scenario():
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-            order_id = (await client.post("/orders/order", headers=headers)).json()["order"]["id"]
+            order_id = (await client.post("/orders/order", headers=with_new_key(headers))).json()["order"]["id"]
             add = await client.post(
                 f"/orders/order/add_item/{order_id}",
                 json={"product_id": pid, "quantity": 3},
-                headers=headers,
+                headers=with_new_key(headers),
             )
             assert add.status_code == 200
             responses = await asyncio.gather(
-                client.post(f"/orders/order/cancel/{order_id}", headers=headers),
-                client.post(f"/orders/order/finish/{order_id}", headers=headers),
+                client.post(f"/orders/order/cancel/{order_id}", headers=with_new_key(headers)),
+                client.post(f"/orders/order/finish/{order_id}", headers=with_new_key(headers)),
             )
             return order_id, [r.status_code for r in responses]
 

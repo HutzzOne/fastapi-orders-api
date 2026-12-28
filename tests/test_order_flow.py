@@ -1,5 +1,5 @@
 from models import Order, Product
-from tests.conftest import auth_header, make_user
+from tests.conftest import auth_header, make_user, write_headers
 
 
 def test_full_order_flow(client, session):
@@ -16,14 +16,14 @@ def test_full_order_flow(client, session):
     product_id = p.json()["product"]["id"]
 
     # user creates order
-    order = client.post("/orders/order", headers=auth_header(user.id)).json()["order"]
+    order = client.post("/orders/order", headers=write_headers(user.id)).json()["order"]
     order_id = order["id"]
 
     # adds item
     add = client.post(
         f"/orders/order/add_item/{order_id}",
         json={"product_id": product_id, "quantity": 2},
-        headers=auth_header(user.id),
+        headers=write_headers(user.id),
     )
     assert add.status_code == 200
     body = add.json()
@@ -31,7 +31,7 @@ def test_full_order_flow(client, session):
     assert body["order"]["price"] == 119.8
 
     # finishes
-    finish = client.post(f"/orders/order/finish/{order_id}", headers=auth_header(user.id))
+    finish = client.post(f"/orders/order/finish/{order_id}", headers=write_headers(user.id))
     assert finish.status_code == 200
     assert finish.json()["order"]["status"] == "completed"
 
@@ -49,18 +49,18 @@ def test_cannot_add_item_to_completed_order(client, session):
         json={"name": "Camiseta", "price": 50.0, "stock": 10},
         headers=auth_header(admin.id),
     ).json()["product"]["id"]
-    order_id = client.post("/orders/order", headers=auth_header(user.id)).json()["order"]["id"]
+    order_id = client.post("/orders/order", headers=write_headers(user.id)).json()["order"]["id"]
     client.post(
         f"/orders/order/add_item/{order_id}",
         json={"product_id": product_id, "quantity": 1},
-        headers=auth_header(user.id),
+        headers=write_headers(user.id),
     )
-    client.post(f"/orders/order/finish/{order_id}", headers=auth_header(user.id))
+    client.post(f"/orders/order/finish/{order_id}", headers=write_headers(user.id))
 
     r = client.post(
         f"/orders/order/add_item/{order_id}",
         json={"product_id": product_id, "quantity": 1},
-        headers=auth_header(user.id),
+        headers=write_headers(user.id),
     )
     assert r.status_code == 400
     assert r.json()["detail"] == "Order is completed"

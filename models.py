@@ -8,6 +8,8 @@ from sqlalchemy import (
     ForeignKey,
     Integer,
     String,
+    Text,
+    UniqueConstraint,
     create_engine,
 )
 from sqlalchemy.orm import declarative_base
@@ -92,6 +94,25 @@ class OrderItem(base):
         self.product = product
         self.quantity = quantity
         self.price = price
+
+
+class IdempotencyRecord(base):
+    __tablename__ = "idempotency_records"
+    __table_args__ = (UniqueConstraint("user_id", "key", name="uq_idempotency_user_key"),)
+    id = Column(Integer, primary_key=True, autoincrement=True, index=True, nullable=False)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    key = Column(String(255), nullable=False)
+    scope = Column(String(64), nullable=False)
+    status_code = Column(Integer, nullable=False)
+    response_body = Column(Text, nullable=False)
+
+    def __init__(self, user_id, key, scope, status_code, response_body):
+        self.user_id = user_id
+        self.key = key
+        self.scope = scope
+        self.status_code = status_code
+        self.response_body = response_body
+
 
 # table metadata
 metadata = base.metadata

@@ -1,7 +1,8 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import update
 
 from dependencies import get_current_admin, get_current_user, get_db, verify_token
+from idempotency import Idempotency, require_idempotency_key
 from models import Order, OrderItem, Product, User
 from schemas import CreateOrderResponse, OrderItemCreate
 
@@ -97,9 +98,16 @@ def get_orders(
 
 @order_route.post("/order", response_model=CreateOrderResponse)
 def create_order(
+    request: Request,
     session=Depends(get_db),
-    user: User = Depends(get_current_user)
+    user: User = Depends(get_current_user),
+    idempotency_key: str = Depends(require_idempotency_key),
 ):
+    idem = Idempotency(session, user.id, idempotency_key, request)
+    replay = idem.start()
+    if replay is not None:
+        return replay
+
     new_order = Order(
         user_id=user.id,
         quantity=0,
@@ -108,21 +116,28 @@ def create_order(
     )
 
     session.add(new_order)
-    session.commit()
+    session.flush()
     session.refresh(new_order)
 
-    return {
+    return idem.finish({
         "message": "Order created",
         "order": new_order
-    }
+    })
 
 
 @order_route.post("/order/cancel/{order_id}")
 def cancel_order(
     order_id: int,
+    request: Request,
     session=Depends(get_db),
-    user: User = Depends(get_current_user)
+    user: User = Depends(get_current_user),
+    idempotency_key: str = Depends(require_idempotency_key),
 ):
+    idem = Idempotency(session, user.id, idempotency_key, request)
+    replay = idem.start()
+    if replay is not None:
+        return replay
+
     order = session.query(Order).filter(
         Order.id == order_id
     ).first()
@@ -144,22 +159,29 @@ def cancel_order(
     set_status_if_pending(session, order_id, "cancelled")
     release_order_stock(session, order_id)
 
-    session.commit()
+    session.flush()
     session.refresh(order)
 
-    return {
+    return idem.finish({
         "message": "Order cancelled",
         "order": order
-    }
+    })
 
 
 @order_route.post("/order/add_item/{order_id}")
 def add_item_to_order(
     order_id: int,
     item: OrderItemCreate,
+    request: Request,
     session=Depends(get_db),
-    user: User = Depends(get_current_user)
+    user: User = Depends(get_current_user),
+    idempotency_key: str = Depends(require_idempotency_key),
 ):
+    idem = Idempotency(session, user.id, idempotency_key, request, payload=item.model_dump_json())
+    replay = idem.start()
+    if replay is not None:
+        return replay
+
     order = session.query(Order).filter(
         Order.id == order_id
     ).first()
@@ -203,25 +225,31 @@ def add_item_to_order(
     session.add(order_item)
     recalculate_order(session, order)
 
-    session.commit()
-
+    session.flush()
     session.refresh(order_item)
     session.refresh(order)
 
-    return {
+    return idem.finish({
         "message": "Item added to order",
         "order_item": order_item,
         "order": order
-    }
+    })
 
 
 @order_route.post("/order/remove_item/{order_id}/{item_id}")
 def remove_item_from_order(
     order_id: int,
     item_id: int,
+    request: Request,
     session=Depends(get_db),
-    user: User = Depends(get_current_user)
+    user: User = Depends(get_current_user),
+    idempotency_key: str = Depends(require_idempotency_key),
 ):
+    idem = Idempotency(session, user.id, idempotency_key, request)
+    replay = idem.start()
+    if replay is not None:
+        return replay
+
     order = session.query(Order).filter(
         Order.id == order_id
     ).first()
@@ -257,16 +285,14 @@ def remove_item_from_order(
     session.delete(order_item)
     recalculate_order(session, order)
 
-    session.commit()
-
-    return {
+    return idem.finish({
         "message": "Item removed from order",
         "quantity_item_ordered": len(
             session.query(OrderItem).filter(
                 OrderItem.order_id == order_id
             ).all()
         )
-    }
+    })
 
 
 # Sync route: FastAPI runs it in a threadpool, so concurrent requests
@@ -274,9 +300,16 @@ def remove_item_from_order(
 @order_route.post("/order/finish/{order_id}")
 def finish_order(
     order_id: int,
+    request: Request,
     session=Depends(get_db),
-    user: User = Depends(get_current_user)
+    user: User = Depends(get_current_user),
+    idempotency_key: str = Depends(require_idempotency_key),
 ):
+    idem = Idempotency(session, user.id, idempotency_key, request)
+    replay = idem.start()
+    if replay is not None:
+        return replay
+
     order = session.query(Order).filter(
         Order.id == order_id
     ).first()
@@ -298,13 +331,13 @@ def finish_order(
     # Stock was already reserved in add_item; finishing only confirms the order
     set_status_if_pending(session, order_id, "completed")
 
-    session.commit()
+    session.flush()
     session.refresh(order)
 
-    return {
+    return idem.finish({
         "message": "Order completed",
         "order": order
-    }
+    })
 
 
 @order_route.get("/order/{order_id}")
