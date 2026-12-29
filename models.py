@@ -6,6 +6,7 @@ from sqlalchemy import (
     Column,
     Float,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
@@ -16,12 +17,23 @@ from sqlalchemy.orm import declarative_base
 
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./banco.db")
 
-# database connection
-# In SQLite, "timeout" makes concurrent writes wait for the lock instead of failing with "database is locked"
-db = create_engine(
-    DATABASE_URL,
-    connect_args={"check_same_thread": False, "timeout": 30} if DATABASE_URL.startswith("sqlite") else {},
-)
+
+def create_db_engine(url: str):
+    if url.startswith("sqlite"):
+        # "timeout" makes concurrent writes wait for the lock instead of failing with "database is locked"
+        return create_engine(url, connect_args={"check_same_thread": False, "timeout": 30})
+    # PostgreSQL (and other servers): bound QueuePool so many concurrent
+    # requests share a limited number of connections instead of opening one per request.
+    return create_engine(
+        url,
+        pool_size=5,
+        max_overflow=10,
+        pool_timeout=30,
+        pool_pre_ping=True,
+    )
+
+
+db = create_db_engine(DATABASE_URL)
 
 # base class for declarative models
 base = declarative_base()
@@ -48,6 +60,7 @@ class Order(base):
         ("cancelled", "Cancelled")
     ]
     __tablename__ = "orders"
+    __table_args__ = (Index("ix_orders_user_status", "user_id", "status"),)
     id = Column(Integer, primary_key=True, autoincrement=True, index=True, nullable=False)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
     quantity = Column(Integer, nullable=False)
@@ -79,6 +92,7 @@ class Product(base):
 
 class OrderItem(base):
     __tablename__ = "order_items"
+    __table_args__ = (Index("ix_order_items_product_id", "product_id"),)
     id = Column(Integer, primary_key=True, autoincrement=True, index=True, nullable=False)
     order_id = Column(Integer, ForeignKey("orders.id"), nullable=False)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False)

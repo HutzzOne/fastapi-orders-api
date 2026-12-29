@@ -16,6 +16,22 @@ jobs:
       ADMIN_EMAIL: admin@example.com
       ADMIN_PASSWORD: admin-password
       DATABASE_URL: sqlite:///./test.db
+      POSTGRES_TEST_URL: postgresql+psycopg://orders:orders@127.0.0.1:5432/orders
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: orders
+          POSTGRES_PASSWORD: orders
+          POSTGRES_DB: orders
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U orders -d orders"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
 
     steps:
       - name: Checkout
@@ -35,5 +51,8 @@ jobs:
       - name: Lint
         run: ruff check .
 
-      - name: Run tests
-        run: pytest -q
+      - name: Run tests (SQLite)
+        run: pytest -q -m "not postgres"
+
+      - name: Run tests (PostgreSQL)
+        run: pytest -q -m postgres
