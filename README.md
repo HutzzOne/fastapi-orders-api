@@ -7,12 +7,14 @@ API REST de pedidos construída com **FastAPI**, **SQLAlchemy** e **Alembic**. U
 > **Destaque técnico:** o controle de estoque é feito de forma segura contra concorrência. Ao adicionar itens, a API reserva o estoque com `UPDATE ... WHERE stock >= quantidade` (decremento atômico no banco), devolve ao remover itens ou cancelar o pedido, e usa `UPDATE` condicional no status (`WHERE status = 'pending'`) para garantir que o pedido só mude de estado uma vez — tudo na mesma transação, com `CHECK (stock >= 0)` na tabela. O comportamento é coberto por testes que disparam requisições simultâneas: [tests/test_estoque_concorrencia.py](tests/test_estoque_concorrencia.py) e [tests/test_reserva_estoque.py](tests/test_reserva_estoque.py).
 >
 > **Idempotência:** toda escrita de pedido exige o cabeçalho `Idempotency-Key`. A chave é registrada na mesma transação da operação (constraint única por usuário + chave), então retries após timeout ou requisições simultâneas com a mesma chave devolvem a resposta original sem reservar estoque duas vezes. Se a chave for reutilizada com payload/rota diferente, a API retorna `409`; se a operação falhar, a transação faz rollback e a chave continua disponível. Ver [tests/test_idempotency.py](tests/test_idempotency.py).
+>
+> **PostgreSQL de verdade:** a API roda em SQLite no desenvolvimento e em **PostgreSQL 16** com Docker Compose, com pool de conexões dimensionado (`pool_size=5`, `max_overflow=10`, `pool_timeout=30`, `pool_pre_ping=True`) e índices para as consultas de pedido/item (`ix_orders_user_status`, `ix_order_items_product_id`). As mesmas suítes de concorrência e idempotência rodam contra o Postgres no CI: [tests/test_postgres.py](tests/test_postgres.py).
 
 ## Stack
 
 - Python 3.12+ (compatível com 3.10+)
 - FastAPI + Uvicorn
-- SQLAlchemy 2 (ORM) + SQLite
+- SQLAlchemy 2 (ORM) + SQLite (dev) / PostgreSQL 16 (Docker e produção) com `psycopg` 3
 - Alembic (migrations)
 - JWT (access + refresh token) com PyJWT
 - bcrypt para hash de senha
@@ -34,6 +36,7 @@ API REST de pedidos construída com **FastAPI**, **SQLAlchemy** e **Alembic**. U
 - Pedidos finalizados ou cancelados não podem ser alterados
 - Reserva atômica de estoque ao adicionar itens, com devolução na remoção/cancelamento (sem estoque negativo mesmo com requisições simultâneas)
 - Idempotência nas rotas de escrita de pedido via `Idempotency-Key` (retries e duplicatas concorrentes não alteram estoque duas vezes)
+- Suporte a PostgreSQL com pool de conexões e índices de consulta via migrations
 - Validação de configuração no startup (falha cedo se variáveis obrigatórias estiverem ausentes/inválidas)
 - Endpoint de health check (`GET /health`)
 - Testes automatizados (auth, autorização, fluxo de pedido e concorrência de estoque)
@@ -59,9 +62,9 @@ alembic upgrade head
 uvicorn main:app --reload
 ```
 
-A API sobe em `http://127.0.0.1:8000` e a documentação interativa fica em `http://127.0.0.1:8000/docs`.
+A API sobe em `http://127.0.0.1:8000` e a documentação interativa fica em `http://127.0.0.1:8000/docs`. Por padrão usa `sqlite:///./banco.db`; para usar PostgreSQL localmente, defina `DATABASE_URL=postgresql+psycopg://orders:orders@127.0.0.1:5432/orders` no `.env` (ou suba o banco com `docker compose up db`).
 
-## Como rodar com Docker
+## Como rodar com Docker (API + PostgreSQL)
 
 Pré-requisito: Docker Desktop em execução.
 
@@ -70,9 +73,15 @@ cp .env.example .env      # configure SECRET_KEY
 docker compose up --build
 ```
 
-A API fica disponível em `http://127.0.0.1:8000/docs`. O banco SQLite é persistido no volume `./data`.
+O Compose sobe o **PostgreSQL 16** com `healthcheck` (`pg_isready`) e volume `pgdata`, e só inicia a API depois que o banco aceita conexões. A API aplica as migrations (`alembic upgrade head`) no boot e fica disponível em `http://127.0.0.1:8000/docs`, conectada em `postgresql+psycopg://orders:orders@db:5432/orders`.
 
-Para parar:
+Para subir só o banco (e rodar a API local com `DATABASE_URL` apontando para `127.0.0.1:5432`):
+
+```bash
+docker compose up db
+```
+
+Para parar (sem apagar os dados):
 
 ```bash
 docker compose down
@@ -86,7 +95,8 @@ docker compose down
 | `ALGORITHM` | não | Algoritmo do JWT (padrão: `HS256`) |
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | sim | Validade do access token, em minutos |
 | `ADMIN_EMAIL` / `ADMIN_PASSWORD` | não | Credenciais que tornam o usuário admin no cadastro |
-| `DATABASE_URL` | não | URL do banco (padrão: `sqlite:///./banco.db`) |
+| `DATABASE_URL` | não | URL do banco (padrão: `sqlite:///./banco.db`; no Compose: `postgresql+psycopg://orders:orders@db:5432/orders`) |
+| `POSTGRES_TEST_URL` | não | URL de um PostgreSQL real para a suíte `pytest -m postgres` (ex.: `postgresql+psycopg://orders:orders@127.0.0.1:5432/orders`) |
 
 ## Fluxo rápido (exemplo)
 
@@ -150,6 +160,7 @@ Todas as rotas `POST` de pedido exigem o cabeçalho `Idempotency-Key` (até 255 
 
 - **Concorrência de estoque:** `add_item` trava o pedido com `UPDATE ... WHERE status = 'pending'` e reserva o estoque com `UPDATE products SET stock = stock - :qtd WHERE id = :id AND stock >= :qtd`. Como a checagem e o decremento acontecem na mesma instrução atômica do banco, não há janela de race condition; se o estoque for insuficiente a transação inteira faz rollback e a API retorna `409`. `remove_item` e `cancel` devolvem o estoque reservado, e `finish` apenas confirma o status (também com `UPDATE` condicional), sem decrementar novamente. A tabela também tem `CHECK (stock >= 0)`. Ver testes em [tests/test_estoque_concorrencia.py](tests/test_estoque_concorrencia.py) e [tests/test_reserva_estoque.py](tests/test_reserva_estoque.py).
 - **Idempotência de escrita:** as rotas que criam/alteram/cancelam/finalizam pedido exigem `Idempotency-Key`. Uma constraint única em `(user_id, key)` é inserida no início da mesma transação da operação: requisições concorrentes com a mesma chave ficam bloqueadas até a primeira gravar, e a perdedora faz rollback e devolve a resposta salva (`status_code` + JSON). O hash da rota + corpo (`scope`) impede reutilizar a mesma chave para uma operação diferente (`409`), e qualquer falha da operação faz rollback da chave, permitindo retry. A migration correspondente está em [alembic/versions/9f3a1c7d2e40_add_idempotency_records.py](alembic/versions/9f3a1c7d2e40_add_idempotency_records.py).
+- **Banco portável com pool real:** em SQLite (`dev`) usa `connect_args` com `timeout` e `check_same_thread=False`; em PostgreSQL usa `QueuePool` (`pool_size=5`, `max_overflow=10`, `pool_timeout=30`, `pool_pre_ping=True`), então requisições concorrentes compartilham conexões com fila e timeout definidos em vez de abrir uma conexão por requisição. A migration [c3d4e5f6a7b8_add_query_indexes.py](alembic/versions/c3d4e5f6a7b8_add_query_indexes.py) cria índices compostos para `(user_id, status)` em pedidos e `product_id` em itens, além do `UNIQUE (user_id, key)` já usado pela idempotência. As migrations e as suítes de concorrência são validadas contra PostgreSQL 16 no CI.
 - **Auth com dois tokens:** access token curto e refresh token de 7 dias, ambos JWT assinados com o mesmo segredo mas com claim `type` (`access`/`refresh`). O middleware de autenticação rejeita refresh token em rotas protegidas, evitando uso indevido.
 - **Recalculo do pedido no servidor:** quantidade e total são recalculados a partir dos itens no banco, não confiando em valores enviados pelo cliente.
 - **Configuração validada no startup:** variáveis obrigatórias (`SECRET_KEY`, `ACCESS_TOKEN_EXPIRE_MINUTES`) são validadas ao iniciar a aplicação, evitando falhas confusas em tempo de execução.
@@ -158,23 +169,33 @@ Todas as rotas `POST` de pedido exigem o cabeçalho `Idempotency-Key` (até 255 
 
 ```bash
 pip install -r requirements-dev.txt
-pytest -q
+
+# suíte principal (SQLite, rápida)
+pytest -q -m "not postgres"
+
+# suíte de integração no PostgreSQL real (schema criado pelas migrations)
+docker compose up -d db
+set POSTGRES_TEST_URL=postgresql+psycopg://orders:orders@127.0.0.1:5432/orders   # Windows PowerShell
+# export POSTGRES_TEST_URL=...                                                  # Linux/macOS
+pytest -q -m postgres
 ```
 
 Os testes cobrem:
 - concorrência de estoque (20 reservas simultâneas do último item, estoque parcial, finalização repetida do mesmo pedido, alteração de itens durante finalização, cancelamento vs. finalização);
 - idempotência (chave obrigatória, retry e 20 requisições simultâneas com a mesma chave, conflito de payload/rota, isolamento entre usuários, falha não consome a chave, retry de todas as rotas de pedido);
+- PostgreSQL (pool `QueuePool`, índices criados pelas migrations, fluxo completo de pedido, 20 reservas simultâneas do último item e 20 retries com a mesma `Idempotency-Key` contra o banco real);
 - autenticação (cadastro, login, refresh, rejeição de refresh como access);
 - autorização (acesso a pedido de outro usuário, rotas admin);
 - fluxo feliz de pedido (criar produto → pedido → item com reserva → finalizar → estoque já reservado).
 
 ## CI
 
-O workflow em [`.github/workflows/ci.yml`](.github/workflows/ci.yml) roda em push/PR na `main` e executa:
+O workflow em [`.github/workflows/ci.yml`](.github/workflows/ci.yml) roda em push/PR na `main` com um serviço `postgres:16-alpine` e executa:
 
 ```bash
 ruff check .
-pytest -q
+pytest -q -m "not postgres"
+pytest -q -m postgres
 ```
 
 ## Estrutura
@@ -191,9 +212,9 @@ pytest -q
 ├── models.py                # modelos SQLAlchemy
 ├── schemas.py               # schemas Pydantic
 ├── alembic/                 # migrations
-├── tests/                   # testes (concorrência, auth, autorização, fluxo)
+├── tests/                   # testes (concorrência, auth, autorização, fluxo, Postgres)
 ├── Dockerfile               # imagem da API
-├── docker-compose.yml       # sobe a API com volume para o SQLite
+├── docker-compose.yml       # sobe API + PostgreSQL 16 com healthcheck e volume
 ├── .github/workflows/ci.yml # pipeline de lint + testes
 ├── ruff.toml                # configuração do linter
 ├── requirements.txt
