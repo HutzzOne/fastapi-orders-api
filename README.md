@@ -19,6 +19,7 @@ API REST de pedidos construída com **FastAPI**, **SQLAlchemy** e **Alembic**. U
 - JWT (access + refresh token) com PyJWT
 - bcrypt para hash de senha
 - pytest + httpx (testes, incluindo concorrência)
+- k6 (teste de carga)
 - Ruff (lint)
 - Docker / Docker Compose
 - GitHub Actions (CI)
@@ -40,7 +41,8 @@ API REST de pedidos construída com **FastAPI**, **SQLAlchemy** e **Alembic**. U
 - Validação de configuração no startup (falha cedo se variáveis obrigatórias estiverem ausentes/inválidas)
 - Endpoint de health check (`GET /health`)
 - Testes automatizados (auth, autorização, fluxo de pedido e concorrência de estoque)
-- Lint com Ruff e pipeline de CI no GitHub Actions
+- Teste de carga com k6 na rota `add_item`, com thresholds de sucesso e latência
+- Lint com Ruff e pipeline de CI no GitHub Actions (testes + smoke test de carga)
 - Execução local com Docker Compose
 
 ## Como rodar (local)
@@ -188,15 +190,51 @@ Os testes cobrem:
 - autorização (acesso a pedido de outro usuário, rotas admin);
 - fluxo feliz de pedido (criar produto → pedido → item com reserva → finalizar → estoque já reservado).
 
+## Teste de carga (k6)
+
+O script [k6/add_item.js](k6/add_item.js) mede a rota de escrita mais crítica (`POST /orders/order/add_item/{order_id}`) com o [k6](https://k6.io/):
+
+- o `setup()` garante um usuário admin, cria um produto com estoque grande e registra um usuário de carga;
+- cada VU (usuário virtual) cria um pedido próprio e, a cada iteração, adiciona 1 unidade com um `Idempotency-Key` único;
+- thresholds: `add_item_success > 99%` e `add_item_duration` com `p(95) < 750 ms`.
+
+Com o k6 instalado ([instalação](https://k6.io/docs/get-started/installation/)) e a API rodando localmente (`uvicorn main:app --reload`):
+
+```bash
+k6 run k6/add_item.js
+```
+
+Ou via Docker Compose (a API precisa estar de pé com PostgreSQL):
+
+```bash
+docker compose up --build -d
+docker compose --profile loadtest run --rm k6
+```
+
+O `ADMIN_EMAIL` e o `ADMIN_PASSWORD` do `.env` precisam ser os mesmos usados pela API (o script usa esse admin para cadastrar o produto). Parâmetros opcionais, via `-e` (`k6 run -e VUS=5 -e HOLD=10s k6/add_item.js`) ou variáveis de ambiente:
+
+| Variável | Padrão | Descrição |
+| --- | --- | --- |
+| `BASE_URL` | `http://127.0.0.1:8000` | URL da API |
+| `VUS` | `10` | usuários virtuais simultâneos |
+| `RAMP_UP` | `5s` | subida gradual da carga |
+| `HOLD` | `30s` | tempo mantendo a carga máxima |
+| `SLEEP` | `0` | pausa entre iterações, em segundos |
+| `STOCK` | `1000000` | estoque do produto criado no setup |
+
 ## CI
 
-O workflow em [`.github/workflows/ci.yml`](.github/workflows/ci.yml) roda em push/PR na `main` com um serviço `postgres:16-alpine` e executa:
+O workflow em [`.github/workflows/ci.yml`](.github/workflows/ci.yml) roda em push/PR na `main` com dois jobs:
+
+- **test**: serviço `postgres:16-alpine` e execução de:
 
 ```bash
 ruff check .
 pytest -q -m "not postgres"
 pytest -q -m postgres
 ```
+
+- **load**: serviço `postgres:16-alpine`, sobe a API conectada a ele, aplica as migrations e roda um smoke test de carga com k6 (`VUS=5`, `HOLD=5s`) contra `add_item`, validando os thresholds de latência e sucesso.
 
 ## Estrutura
 
@@ -213,6 +251,7 @@ pytest -q -m postgres
 ├── schemas.py               # schemas Pydantic
 ├── alembic/                 # migrations
 ├── tests/                   # testes (concorrência, auth, autorização, fluxo, Postgres)
+├── k6/add_item.js           # teste de carga (k6) da rota add_item
 ├── Dockerfile               # imagem da API
 ├── docker-compose.yml       # sobe API + PostgreSQL 16 com healthcheck e volume
 ├── .github/workflows/ci.yml # pipeline de lint + testes

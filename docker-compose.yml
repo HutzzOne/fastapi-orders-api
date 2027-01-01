@@ -25,5 +25,18 @@ services:
       db:
         condition: service_healthy
 
+  k6:
+    image: grafana/k6:latest
+    profiles: ["loadtest"]
+    env_file:
+      - .env
+    environment:
+      BASE_URL: http://api:8000
+    volumes:
+      - ./k6:/scripts:ro
+    command: run /scripts/add_item.js
+    depends_on:
+      - api
+
 volumes:
   pgdata:
