@@ -56,3 +56,63 @@ jobs:
 
       - name: Run tests (PostgreSQL)
         run: pytest -q -m postgres
+
+  load:
+    runs-on: ubuntu-latest
+    env:
+      SECRET_KEY: test-secret-key-with-at-least-32-bytes
+      ALGORITHM: HS256
+      ACCESS_TOKEN_EXPIRE_MINUTES: "30"
+      ADMIN_EMAIL: admin@example.com
+      ADMIN_PASSWORD: admin-password
+      DATABASE_URL: postgresql+psycopg://orders:orders@127.0.0.1:5432/orders
+      BASE_URL: http://127.0.0.1:8000
+      VUS: "5"
+      RAMP_UP: 2s
+      HOLD: 5s
+      SLEEP: "0"
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: orders
+          POSTGRES_PASSWORD: orders
+          POSTGRES_DB: orders
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U orders -d orders"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Start API
+        run: |
+          alembic upgrade head
+          uvicorn main:app --host 127.0.0.1 --port 8000 &
+          for i in {1..30}; do
+            curl -fsS http://127.0.0.1:8000/health && break
+            sleep 1
+          done
+
+      - name: Set up k6
+        uses: grafana/setup-k6-action@v1
+
+      - name: Run k6 load smoke test (add_item)
+        run: k6 run k6/add_item.js
